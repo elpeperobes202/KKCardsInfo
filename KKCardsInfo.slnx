@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/KKCardsInfo.Core/KKCardsInfo.Core.csproj" />
+    <Project Path="src/KKCardsInfo.Wpf/KKCardsInfo.Wpf.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/KKCardsInfo.Core.Tests/KKCardsInfo.Core.Tests.csproj" />
+  </Folder>
+</Solution>

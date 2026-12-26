@@ -1,0 +1,910 @@
+using System.Collections.ObjectModel;
+using System.ComponentModel;
+using System.IO;
+using System.Windows.Data;
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
+using KKCardsInfo.Core.Analysis;
+using KKCardsInfo.Core.Cards;
+using KKCardsInfo.Core.Mods;
+using KKCardsInfo.Wpf.Services;
+
+namespace KKCardsInfo.Wpf.ViewModels;
+
+public sealed partial class MainViewModel : ObservableObject
+{
+    private readonly IDialogService _dialogs;
+    private readonly ObservableCollection<CardItemViewModel> _cards = new();
+    private readonly List<(string Path, string Message)> _cardErrors = new();
+    private readonly Dictionary<string, CardAnalysis> _analysisByPath = new(StringComparer.OrdinalIgnoreCase);
+    private CancellationTokenSource? _operationCts;
+    private AnalysisReport? _report;
+    private ModSet? _modSet;
+
+    public ICollectionView CardsView { get; }
+
+    [ObservableProperty]
+    private CardItemViewModel? _selectedCard;
+
+    [ObservableProperty]
+    private bool _showThumbnails = true;
+
+    [ObservableProperty]
+    private string _searchText = string.Empty;
+
+    [ObservableProperty]
+    private bool _isBusy;
+
+    [ObservableProperty]
+    private string _statusMessage = "Add cards or a folder to begin.";
+
+    [ObservableProperty]
+    private string _summaryText = "0 cards · no mods loaded";
+
+    [ObservableProperty]
+    private string _cardListHeader = "Cards (0)";
+
+    [ObservableProperty]
+    private double _progressValue;
+
+    [ObservableProperty]
+    private double _progressMaximum = 1;
+
+    [ObservableProperty]
+    private bool _isProgressIndeterminate;
+
+    [ObservableProperty]
+    private string _modsSourceText = "No mods folder loaded";
+
+    [ObservableProperty]
+    private IReadOnlyList<ReferenceRow> _selectedReferences = Array.Empty<ReferenceRow>();
+
+    [ObservableProperty]
+    private string _referencesTabHeader = "References";
+
+    [ObservableProperty]
+    private string _selectedStatusSummary = string.Empty;
+
+    [ObservableProperty]
+    private string _emptyReferencesText = "Select a card to inspect its references.";
+
+    [ObservableProperty]
+    private IReadOnlyList<string> _selectedWarnings = Array.Empty<string>();
+
+    [ObservableProperty]
+    private string _selectedWarningsHeader = "Format warnings (0)";
+
+    [ObservableProperty]
+    private IReadOnlyList<MissingModRow> _missingModRows = Array.Empty<MissingModRow>();
+
+    [ObservableProperty]
+    private IReadOnlyList<ModInfo> _unusedMods = Array.Empty<ModInfo>();
+
+    [ObservableProperty]
+    private IReadOnlyList<PossibleReferenceRow> _possibleReferenceRows = Array.Empty<PossibleReferenceRow>();
+
+    [ObservableProperty]
+    private IReadOnlyList<LoadedModRow> _loadedModRows = Array.Empty<LoadedModRow>();
+
+    [ObservableProperty]
+    private IReadOnlyList<DiagnosticRow> _diagnosticRows = Array.Empty<DiagnosticRow>();
+
+    [ObservableProperty]
+    private string _emptyMissingText = "Load a mods folder to check for missing mods.";
+
+    [ObservableProperty]
+    private string _emptyUnusedText = "Load a mods folder to find unused mods.";
+
+    [ObservableProperty]
+    private string _emptyPossibleText = "Load a mods folder to scan for possible raw GUID matches.";
+
+    [ObservableProperty]
+    private string _emptyLoadedModsText = "Load a mods folder to see scanned mod archives.";
+
+    [ObservableProperty]
+    private string _missingTabHeader = "Missing mods";
+
+    [ObservableProperty]
+    private string _unusedTabHeader = "Unused mods";
+
+    [ObservableProperty]
+    private string _possibleTabHeader = "Possible references";
+
+    [ObservableProperty]
+    private string _loadedTabHeader = "Loaded mods";
+
+    [ObservableProperty]
+    private string _diagnosticsTabHeader = "Diagnostics";
+
+    public bool IsNotBusy => !IsBusy;
+    public bool HasCards => _cards.Count > 0;
+    public bool HasModsLoaded => _modSet != null;
+    public bool HasSelectedCard => SelectedCard != null;
+    public bool HasSelectedReferences => SelectedReferences.Count > 0;
+    public bool HasSelectedWarnings => SelectedWarnings.Count > 0;
+    public bool ShowSelectedWarnings => HasSelectedCard && HasSelectedWarnings;
+    public bool HasMissingMods => MissingModRows.Count > 0;
+    public bool HasUnusedMods => UnusedMods.Count > 0;
+    public bool HasPossibleReferences => PossibleReferenceRows.Count > 0;
+    public bool HasLoadedModRows => LoadedModRows.Count > 0;
+    public bool HasDiagnostics => DiagnosticRows.Count > 0;
+
+    public MainViewModel(IDialogService dialogs)
+    {
+        _dialogs = dialogs;
+        CardsView = CollectionViewSource.GetDefaultView(_cards);
+        CardsView.Filter = FilterCard;
+        ApplyReport(AnalysisReportBuilder.Build(Array.Empty<CardInfo>(), null));
+    }
+
+    partial void OnSelectedCardChanged(CardItemViewModel? value) => UpdateSelectedCardDetails();
+
+    partial void OnShowThumbnailsChanged(bool value)
+    {
+        foreach (var card in _cards)
+            card.UpdateThumbnail(value);
+    }
+
+    partial void OnSearchTextChanged(string value)
+    {
+        CardsView.Refresh();
+        UpdateCardListHeader();
+    }
+
+    partial void OnIsBusyChanged(bool value) => OnPropertyChanged(nameof(IsNotBusy));
+
+    partial void OnMissingModRowsChanged(IReadOnlyList<MissingModRow> value) => OnPropertyChanged(nameof(HasMissingMods));
+
+    partial void OnUnusedModsChanged(IReadOnlyList<ModInfo> value) => OnPropertyChanged(nameof(HasUnusedMods));
+
+    partial void OnPossibleReferenceRowsChanged(IReadOnlyList<PossibleReferenceRow> value) => OnPropertyChanged(nameof(HasPossibleReferences));
+
+    partial void OnLoadedModRowsChanged(IReadOnlyList<LoadedModRow> value) => OnPropertyChanged(nameof(HasLoadedModRows));
+
+    partial void OnDiagnosticRowsChanged(IReadOnlyList<DiagnosticRow> value) => OnPropertyChanged(nameof(HasDiagnostics));
+
+    [RelayCommand]
+    private async Task AddCardsAsync()
+    {
+        if (IsBusy)
+            return;
+
+        var files = _dialogs.PickCardFiles();
+        if (files == null || files.Length == 0)
+            return;
+
+        var cts = BeginOperation();
+        var ct = cts.Token;
+        var applied = false;
+        try
+        {
+            var (added, failed) = await AddCardPathsCoreAsync(files, ct);
+            applied = added > 0 || failed > 0;
+            if (added > 0)
+            {
+                await AnalyzeCoreAsync(ct);
+                StatusMessage = BuildAddStatus(added, failed);
+            }
+            else if (failed > 0)
+            {
+                RefreshDiagnostics();
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            if (applied)
+            {
+                ApplyReport(null);
+                StatusMessage = "Analysis cancelled. Add/remove a card or reload the mods folder to analyze again.";
+            }
+            else
+            {
+                StatusMessage = "Cancelled.";
+            }
+        }
+        catch (Exception ex)
+        {
+            if (applied)
+                ApplyReport(null);
+            StatusMessage = $"Could not add cards: {ex.Message}";
+        }
+        finally
+        {
+            EndOperation();
+        }
+    }
+
+    [RelayCommand]
+    private async Task AddFolderAsync()
+    {
+        if (IsBusy)
+            return;
+
+        var folder = _dialogs.PickFolder("Select a folder containing Koikatsu cards");
+        if (string.IsNullOrEmpty(folder))
+            return;
+
+        var cts = BeginOperation();
+        var ct = cts.Token;
+        var applied = false;
+        try
+        {
+            IsProgressIndeterminate = true;
+            StatusMessage = "Searching for PNG cards...";
+            var files = await Task.Run(
+                () => Directory.EnumerateFiles(folder, "*.png", new EnumerationOptions
+                    {
+                        RecurseSubdirectories = true,
+                        IgnoreInaccessible = true,
+                        MatchCasing = MatchCasing.CaseInsensitive
+                    })
+                    .OrderBy(p => p, StringComparer.OrdinalIgnoreCase)
+                    .ToArray(),
+                ct);
+
+            if (files.Length == 0)
+            {
+                StatusMessage = "No PNG files were found in that folder.";
+                return;
+            }
+
+            var (added, failed) = await AddCardPathsCoreAsync(files, ct);
+            applied = added > 0 || failed > 0;
+            if (added > 0)
+            {
+                await AnalyzeCoreAsync(ct);
+                StatusMessage = BuildAddStatus(added, failed);
+            }
+            else if (failed > 0)
+            {
+                RefreshDiagnostics();
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            if (applied)
+            {
+                ApplyReport(null);
+                StatusMessage = "Analysis cancelled. Add/remove a card or reload the mods folder to analyze again.";
+            }
+            else
+            {
+                StatusMessage = "Cancelled.";
+            }
+        }
+        catch (Exception ex)
+        {
+            if (applied)
+                ApplyReport(null);
+            StatusMessage = $"Could not add cards from folder: {ex.Message}";
+        }
+        finally
+        {
+            EndOperation();
+        }
+    }
+
+    [RelayCommand]
+    private async Task RemoveSelectedAsync()
+    {
+        if (IsBusy || SelectedCard == null)
+            return;
+
+        var target = SelectedCard;
+        var cts = BeginOperation();
+        var ct = cts.Token;
+        var applied = false;
+        try
+        {
+            var index = _cards.IndexOf(target);
+            if (index < 0)
+                return;
+
+            _cards.RemoveAt(index);
+            applied = true;
+            SelectedCard = _cards.Count == 0 ? null : _cards[Math.Min(index, _cards.Count - 1)];
+            OnCardsChanged();
+
+            await AnalyzeCoreAsync(ct);
+            StatusMessage = $"Removed '{target.DisplayName}'.";
+        }
+        catch (OperationCanceledException)
+        {
+            if (applied)
+            {
+                ApplyReport(null);
+                StatusMessage = "Analysis cancelled. Add/remove a card or reload the mods folder to analyze again.";
+            }
+            else
+            {
+                StatusMessage = "Cancelled.";
+            }
+        }
+        catch (Exception ex)
+        {
+            if (applied)
+                ApplyReport(null);
+            StatusMessage = $"Could not remove card: {ex.Message}";
+        }
+        finally
+        {
+            EndOperation();
+        }
+    }
+
+    [RelayCommand]
+    private void ClearCards()
+    {
+        if (IsBusy || (_cards.Count == 0 && _cardErrors.Count == 0))
+            return;
+
+        _cards.Clear();
+        _cardErrors.Clear();
+        SelectedCard = null;
+        OnCardsChanged();
+        ApplyReport(AnalysisReportBuilder.Build(Array.Empty<CardInfo>(), _modSet));
+        StatusMessage = _modSet == null
+            ? "Cleared all cards."
+            : "Cleared all cards. Every active mod is now listed under Unused mods.";
+    }
+
+    [RelayCommand]
+    private async Task LoadModsFolderAsync()
+    {
+        if (IsBusy)
+            return;
+
+        var folder = _dialogs.PickFolder("Select the mods folder to scan");
+        if (string.IsNullOrEmpty(folder))
+            return;
+
+        var cts = BeginOperation();
+        var ct = cts.Token;
+        var applied = false;
+        try
+        {
+            StatusMessage = "Scanning mods folder...";
+            var progress = new Progress<ModScanProgress>(p => ReportProgress(p.Processed, p.Total, "Scanning mods"));
+            var set = await Task.Run(() => ModScanner.ScanFolder(folder, ct, progress), ct);
+            ct.ThrowIfCancellationRequested();
+
+            _modSet = set;
+            applied = true;
+            OnPropertyChanged(nameof(HasModsLoaded));
+            await AnalyzeCoreAsync(ct);
+
+            var active = set.Mods.Count(m => m.IsActive);
+            var disabled = set.Mods.Count(m => m.IsDisabled);
+            var text = $"Scanned {set.Mods.Count} mod file(s): {active} active, {disabled} disabled.";
+            if (set.Diagnostics.Count > 0)
+                text += $" {set.Diagnostics.Count} diagnostic(s) — see the Diagnostics tab.";
+            StatusMessage = text;
+        }
+        catch (OperationCanceledException)
+        {
+            if (applied)
+            {
+                ApplyReport(null);
+                StatusMessage = "Analysis cancelled. Reload the mods folder or add/remove a card to analyze again.";
+            }
+            else
+            {
+                StatusMessage = "Cancelled.";
+            }
+        }
+        catch (Exception ex)
+        {
+            if (applied)
+                ApplyReport(null);
+            StatusMessage = $"Could not load mods folder: {ex.Message}";
+        }
+        finally
+        {
+            EndOperation();
+        }
+    }
+
+    [RelayCommand]
+    private void ClearMods()
+    {
+        if (IsBusy || _modSet == null)
+            return;
+
+        _modSet = null;
+        OnPropertyChanged(nameof(HasModsLoaded));
+        ApplyReport(AnalysisReportBuilder.Build(_cards.Select(c => c.Card).ToList(), null));
+        StatusMessage = "Mods cleared. References are no longer checked.";
+    }
+
+    [RelayCommand]
+    private void Cancel()
+    {
+        if (!IsBusy)
+            return;
+        StatusMessage = "Cancelling...";
+        _operationCts?.Cancel();
+    }
+
+    private CancellationTokenSource BeginOperation()
+    {
+        _operationCts?.Dispose();
+        _operationCts = new CancellationTokenSource();
+        IsBusy = true;
+        IsProgressIndeterminate = false;
+        ProgressValue = 0;
+        ProgressMaximum = 1;
+        return _operationCts;
+    }
+
+    private void EndOperation()
+    {
+        IsBusy = false;
+        IsProgressIndeterminate = false;
+        ProgressValue = 0;
+        ProgressMaximum = 1;
+        _operationCts?.Dispose();
+        _operationCts = null;
+    }
+
+    private void ReportProgress(int processed, int total, string stage)
+    {
+        if (!IsBusy)
+            return;
+        IsProgressIndeterminate = false;
+        ProgressMaximum = Math.Max(1, total);
+        ProgressValue = Math.Clamp(processed, 0, ProgressMaximum);
+        StatusMessage = total > 0 ? $"{stage} ({processed}/{total})..." : $"{stage}...";
+    }
+
+    private async Task<(int Added, int Failed)> AddCardPathsCoreAsync(IEnumerable<string> rawPaths, CancellationToken ct)
+    {
+        var seen = new HashSet<string>(_cards.Select(c => c.Card.FilePath), StringComparer.OrdinalIgnoreCase);
+        var paths = new List<string>();
+        foreach (var raw in rawPaths)
+        {
+            if (string.IsNullOrWhiteSpace(raw) || !CardReader.IsSupportedCardExtension(raw))
+                continue;
+            string fullPath;
+            try
+            {
+                fullPath = Path.GetFullPath(raw);
+            }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+            {
+                continue;
+            }
+            if (seen.Add(fullPath))
+                paths.Add(fullPath);
+        }
+
+        if (paths.Count == 0)
+        {
+            StatusMessage = "No new PNG cards were found.";
+            return (0, 0);
+        }
+
+        IsProgressIndeterminate = false;
+        ProgressMaximum = paths.Count;
+        ProgressValue = 0;
+        var outcomes = new List<CardReadOutcome>(paths.Count);
+        for (var i = 0; i < paths.Count; i++)
+        {
+            ct.ThrowIfCancellationRequested();
+            StatusMessage = $"Reading cards ({i + 1}/{paths.Count})...";
+            var path = paths[i];
+            var outcome = await Task.Run(() => CardReader.ReadFile(path, ct), ct);
+            outcomes.Add(outcome);
+            ProgressValue = i + 1;
+        }
+
+        ct.ThrowIfCancellationRequested();
+        var addedCards = new List<CardItemViewModel>();
+        var failures = 0;
+        foreach (var outcome in outcomes)
+        {
+            if (outcome.Success && outcome.Card != null)
+            {
+                _cardErrors.RemoveAll(e => string.Equals(e.Path, outcome.FilePath, StringComparison.OrdinalIgnoreCase));
+                var cardVm = new CardItemViewModel(outcome.Card);
+                cardVm.UpdateThumbnail(ShowThumbnails);
+                _cards.Add(cardVm);
+                addedCards.Add(cardVm);
+            }
+            else
+            {
+                failures++;
+                var message = outcome.Errors.Count == 0 ? "Could not read card." : string.Join(" ", outcome.Errors);
+                _cardErrors.RemoveAll(e => string.Equals(e.Path, outcome.FilePath, StringComparison.OrdinalIgnoreCase));
+                _cardErrors.Add((outcome.FilePath, message));
+            }
+        }
+
+        if (addedCards.Count > 0)
+        {
+            OnCardsChanged();
+            SelectedCard ??= addedCards[0];
+        }
+
+        StatusMessage = failures == 0
+            ? $"Added {addedCards.Count} card(s)."
+            : $"Added {addedCards.Count} card(s); {failures} failed to read — see Diagnostics.";
+        return (addedCards.Count, failures);
+    }
+
+    private static string BuildAddStatus(int added, int failed) => failed == 0
+        ? $"Added {added} card(s)."
+        : $"Added {added} card(s); {failed} failed to read — see Diagnostics.";
+
+    private async Task AnalyzeCoreAsync(CancellationToken ct)
+    {
+        var cards = _cards.Select(c => c.Card).ToList();
+        var mods = _modSet;
+        IsProgressIndeterminate = false;
+        ProgressMaximum = Math.Max(1, cards.Count * (mods != null ? 2 : 1));
+        ProgressValue = 0;
+        StatusMessage = "Analyzing cards...";
+
+        var progress = new Progress<AnalysisProgress>(p => ReportProgress(p.Processed, p.Total, p.Stage));
+        var report = await Task.Run(() => AnalysisReportBuilder.Build(cards, mods, progress, ct), ct);
+        ct.ThrowIfCancellationRequested();
+        ApplyReport(report);
+    }
+
+    private void ApplyReport(AnalysisReport? report)
+    {
+        _report = report;
+        _analysisByPath.Clear();
+        if (report != null)
+        {
+            foreach (var analysis in report.Cards)
+                _analysisByPath[analysis.Card.FilePath] = analysis;
+        }
+
+        foreach (var cardVm in _cards)
+        {
+            cardVm.AnalysisStatus = report != null && _analysisByPath.TryGetValue(cardVm.Card.FilePath, out var analysis)
+                ? BuildListStatus(analysis)
+                : "Not analyzed";
+        }
+
+        MissingModRows = (report?.MissingMods ?? Array.Empty<MissingModSummary>())
+            .Select(m => new MissingModRow(
+                m.DisplayName,
+                m.Guid,
+                m.CardCount,
+                m.TotalOccurrences,
+                m.AffectedCards.Count == 0 ? string.Empty : string.Join(", ", m.AffectedCards)))
+            .ToList();
+        UnusedMods = report?.UnusedMods ?? Array.Empty<ModInfo>();
+        PossibleReferenceRows = report == null
+            ? Array.Empty<PossibleReferenceRow>()
+            : report.PossibleReferences
+                .Select(p => new PossibleReferenceRow(
+                    p.Card.DisplayName,
+                    p.Card.FileName,
+                    p.Match.ModName,
+                    p.Match.Guid,
+                    p.Match.Hits,
+                    p.Match.ModDisabled ? "Disabled mod" : "Mod loaded",
+                    p.Match.ModFilePath ?? string.Empty))
+                .ToList();
+        LoadedModRows = BuildLoadedModRows(_modSet);
+        UpdateDiagnostics();
+
+        MissingTabHeader = $"Missing mods ({MissingModRows.Count})";
+        UnusedTabHeader = $"Unused mods ({UnusedMods.Count})";
+        PossibleTabHeader = $"Possible references ({PossibleReferenceRows.Count})";
+        LoadedTabHeader = $"Loaded mods ({LoadedModRows.Count})";
+        DiagnosticsTabHeader = $"Diagnostics ({DiagnosticRows.Count})";
+        ModsSourceText = _modSet == null
+            ? "No mods folder loaded"
+            : "Mods folder: " + string.Join("; ", _modSet.Roots);
+
+        UpdateEmptyTexts(report);
+        UpdateSummary();
+        UpdateSelectedCardDetails();
+    }
+
+    private void RefreshDiagnostics()
+    {
+        UpdateDiagnostics();
+        DiagnosticsTabHeader = $"Diagnostics ({DiagnosticRows.Count})";
+    }
+
+    private void UpdateDiagnostics()
+    {
+        var rows = new List<DiagnosticRow>();
+        foreach (var (path, message) in _cardErrors)
+            rows.Add(new DiagnosticRow("Error", "Cards", Path.GetFileName(path), message));
+
+        if (_modSet != null)
+        {
+            foreach (var diagnostic in _modSet.Diagnostics)
+            {
+                var file = string.IsNullOrWhiteSpace(diagnostic.RelativePath)
+                    ? Path.GetFileName(diagnostic.FilePath)
+                    : diagnostic.RelativePath!;
+                rows.Add(new DiagnosticRow(diagnostic.Severity.ToString(), "Mods", file, diagnostic.Message));
+            }
+        }
+
+        if (_report != null)
+        {
+            foreach (var diagnostic in _report.Diagnostics)
+                rows.Add(new DiagnosticRow("Warning", "Analysis", Path.GetFileName(diagnostic.FilePath), diagnostic.Message));
+        }
+
+        foreach (var cardVm in _cards)
+        {
+            foreach (var warning in cardVm.Card.Warnings)
+                rows.Add(new DiagnosticRow("Warning", "Cards", cardVm.FileName, warning));
+        }
+
+        DiagnosticRows = rows
+            .OrderBy(r => SeverityRank(r.Severity))
+            .ThenBy(r => r.Source, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(r => r.File, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(r => r.Message, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+
+    private static int SeverityRank(string severity) => severity switch
+    {
+        "Error" => 0,
+        "Warning" => 1,
+        _ => 2
+    };
+
+    private static IReadOnlyList<LoadedModRow> BuildLoadedModRows(ModSet? set)
+    {
+        if (set == null)
+            return Array.Empty<LoadedModRow>();
+
+        return set.Mods
+            .OrderByDescending(m => m.IsActive)
+            .ThenByDescending(m => m.IsDisabled)
+            .ThenBy(m => m.DisplayName, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(m => m.Guid, StringComparer.OrdinalIgnoreCase)
+            .Select(m =>
+            {
+                var status = m.IsActive ? "Active" : m.IsDisabled ? "Disabled" : m.ShadowedBy != null ? "Shadowed" : "Inactive";
+                var note = m.IsActive
+                    ? string.Empty
+                    : m.IsDisabled
+                        ? "Ignored by Sideloader (disabled file name)"
+                        : m.ShadowedBy != null
+                            ? $"Shadowed by {Path.GetFileName(m.ShadowedBy)}"
+                            : string.Empty;
+                if (m.Warnings.Count > 0)
+                    note = string.IsNullOrEmpty(note) ? $"{m.Warnings.Count} warning(s)" : $"{note}; {m.Warnings.Count} warning(s)";
+                return new LoadedModRow(
+                    m.DisplayName,
+                    m.Version ?? string.Empty,
+                    m.Guid,
+                    status,
+                    m.Games.Count == 0 ? "Any game" : string.Join(", ", m.Games),
+                    m.RelativePath,
+                    note);
+            })
+            .ToList();
+    }
+
+    private void UpdateEmptyTexts(AnalysisReport? report)
+    {
+        var modsLoaded = _modSet != null;
+        var noCards = _cards.Count == 0;
+        var incomplete = "Analysis did not finish. Add/remove a card or reload the mods folder to analyze again.";
+
+        if (!modsLoaded)
+        {
+            EmptyMissingText = "Load a mods folder to check for missing mods.";
+            EmptyUnusedText = "Load a mods folder to find unused mods.";
+            EmptyPossibleText = "Load a mods folder to scan for possible raw GUID matches.";
+        }
+        else if (report == null)
+        {
+            EmptyMissingText = incomplete;
+            EmptyUnusedText = incomplete;
+            EmptyPossibleText = incomplete;
+        }
+        else
+        {
+            EmptyMissingText = noCards ? "Add cards to check for missing mods." : "No missing mods.";
+            EmptyPossibleText = noCards
+                ? "Add cards to scan for possible raw GUID matches."
+                : "No additional raw GUID matches were found in the cards.";
+            if (UnusedMods.Count > 0)
+                EmptyUnusedText = string.Empty;
+            else if (_modSet != null && _modSet.Mods.All(m => !m.IsActive))
+                EmptyUnusedText = "No active mods are loaded.";
+            else
+                EmptyUnusedText = noCards
+                    ? "No active mods are available."
+                    : "Every active mod is referenced by at least one card.";
+        }
+
+        EmptyLoadedModsText = !modsLoaded
+            ? "Load a mods folder to see scanned mod archives."
+            : "No mod archives were recognized in the selected folder(s). See Diagnostics for details.";
+    }
+
+    private void UpdateSummary()
+    {
+        var cardPart = _cards.Count == 1 ? "1 card" : $"{_cards.Count} cards";
+        string modPart;
+        if (_modSet == null)
+        {
+            modPart = "no mods loaded";
+        }
+        else
+        {
+            var active = _modSet.Mods.Count(m => m.IsActive);
+            var disabled = _modSet.Mods.Count(m => m.IsDisabled);
+            var shadowed = _modSet.Mods.Count(m => !m.IsActive && !m.IsDisabled);
+            var parts = new List<string> { $"{active} active" };
+            if (disabled > 0) parts.Add($"{disabled} disabled");
+            if (shadowed > 0) parts.Add($"{shadowed} shadowed");
+            modPart = $"{_modSet.Mods.Count} mod file(s) ({string.Join(", ", parts)})";
+        }
+
+        SummaryText = $"{cardPart} · {modPart}";
+    }
+
+    private void UpdateCardListHeader()
+    {
+        var total = _cards.Count;
+        if (total == 0)
+        {
+            CardListHeader = "Cards (0)";
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(SearchText))
+        {
+            CardListHeader = $"Cards ({total})";
+            return;
+        }
+
+        var visible = 0;
+        foreach (var _ in CardsView)
+            visible++;
+        CardListHeader = $"Cards ({visible} of {total})";
+    }
+
+    private void OnCardsChanged()
+    {
+        CardsView.Refresh();
+        UpdateCardListHeader();
+        UpdateSummary();
+        OnPropertyChanged(nameof(HasCards));
+        OnPropertyChanged(nameof(HasSelectedCard));
+    }
+
+    private void UpdateSelectedCardDetails()
+    {
+        OnPropertyChanged(nameof(HasSelectedCard));
+        var cardVm = SelectedCard;
+        if (cardVm == null)
+        {
+            SelectedReferences = Array.Empty<ReferenceRow>();
+            ReferencesTabHeader = "References";
+            SelectedStatusSummary = string.Empty;
+            EmptyReferencesText = "Select a card to inspect its references.";
+            SelectedWarnings = Array.Empty<string>();
+            SelectedWarningsHeader = "Format warnings (0)";
+            OnPropertyChanged(nameof(HasSelectedReferences));
+            OnPropertyChanged(nameof(HasSelectedWarnings));
+            OnPropertyChanged(nameof(ShowSelectedWarnings));
+            return;
+        }
+
+        var warnings = cardVm.Card.Warnings;
+        SelectedWarnings = warnings.Count == 0 ? Array.Empty<string>() : warnings;
+        SelectedWarningsHeader = $"Format warnings ({warnings.Count})";
+        OnPropertyChanged(nameof(HasSelectedWarnings));
+        OnPropertyChanged(nameof(ShowSelectedWarnings));
+
+        if (_report == null || !_analysisByPath.TryGetValue(cardVm.Card.FilePath, out var analysis))
+        {
+            SelectedReferences = Array.Empty<ReferenceRow>();
+            ReferencesTabHeader = "References";
+            SelectedStatusSummary = "Analysis did not finish. Add or remove a card, or reload the mods folder, to analyze again.";
+            EmptyReferencesText = SelectedStatusSummary;
+            OnPropertyChanged(nameof(HasSelectedReferences));
+            return;
+        }
+
+        var rows = analysis.References
+            .Select(r => new ReferenceRow(
+                r.DisplayModName,
+                r.Guid,
+                StatusLabel(r.Status),
+                r.SourcesSummary,
+                r.OccurrenceCount,
+                string.IsNullOrWhiteSpace(r.LoadedModVersion) ? "—" : r.LoadedModVersion!,
+                r.StatusDetail ?? string.Empty))
+            .ToList();
+        SelectedReferences = rows;
+        ReferencesTabHeader = $"References ({rows.Count})";
+        EmptyReferencesText = rows.Count == 0
+            ? "This card contains no structured Sideloader references."
+            : string.Empty;
+        SelectedStatusSummary = BuildSelectedStatusSummary(analysis);
+        OnPropertyChanged(nameof(HasSelectedReferences));
+    }
+
+    private static string BuildSelectedStatusSummary(CardAnalysis analysis)
+    {
+        if (!analysis.ModsLoaded)
+        {
+            if (analysis.Card.References.Count == 0)
+            {
+                var text = "No structured Sideloader references.";
+                if (analysis.PossibleReferences.Count > 0)
+                    text += $" {analysis.PossibleReferences.Count} possible raw match(es); see the Possible references tab.";
+                return text;
+            }
+
+            return $"{analysis.Card.References.Count} structured reference(s) — not checked yet. Load your mods folder to verify availability.";
+        }
+
+        if (analysis.References.Count == 0)
+        {
+            var text = "No structured Sideloader references.";
+            if (analysis.PossibleReferences.Count > 0)
+                text += $" {analysis.PossibleReferences.Count} possible raw match(es); see the Possible references tab.";
+            return text;
+        }
+
+        var parts = new List<string>();
+        var used = analysis.UsedCount + analysis.MigratedCount;
+        if (used > 0)
+        {
+            var migrated = analysis.MigratedCount > 0 ? $" ({analysis.MigratedCount} via migration)" : string.Empty;
+            parts.Add($"{used} used{migrated}");
+        }
+        if (analysis.MissingCount > 0) parts.Add($"{analysis.MissingCount} missing");
+        if (analysis.DisabledCount > 0) parts.Add($"{analysis.DisabledCount} disabled");
+        if (analysis.GameMismatchCount > 0) parts.Add($"{analysis.GameMismatchCount} game mismatch");
+        if (analysis.UncheckedCount > 0) parts.Add($"{analysis.UncheckedCount} not checked");
+
+        var summary = $"{analysis.References.Count} distinct mod reference(s): {string.Join(", ", parts)}.";
+        if (analysis.PossibleReferences.Count > 0)
+            summary += $" {analysis.PossibleReferences.Count} possible raw match(es) in the Possible references tab.";
+        return summary;
+    }
+
+    private static string BuildListStatus(CardAnalysis analysis)
+    {
+        if (!analysis.ModsLoaded)
+        {
+            if (analysis.Card.References.Count == 0)
+                return analysis.PossibleReferences.Count > 0 ? $"{analysis.PossibleReferences.Count} possible match(es)" : "No references";
+            return $"{analysis.Card.References.Count} reference(s) · not checked";
+        }
+
+        var parts = new List<string>();
+        var used = analysis.UsedCount + analysis.MigratedCount;
+        if (used > 0) parts.Add($"{used} used");
+        if (analysis.MissingCount > 0) parts.Add($"{analysis.MissingCount} missing");
+        if (analysis.DisabledCount > 0) parts.Add($"{analysis.DisabledCount} disabled");
+        if (analysis.GameMismatchCount > 0) parts.Add($"{analysis.GameMismatchCount} mismatch");
+        if (analysis.UncheckedCount > 0) parts.Add($"{analysis.UncheckedCount} not checked");
+        if (parts.Count == 0) parts.Add("No references");
+        if (analysis.PossibleReferences.Count > 0) parts.Add($"{analysis.PossibleReferences.Count} possible");
+        return string.Join(" · ", parts);
+    }
+
+    private static string StatusLabel(ReferenceStatus status) => status switch
+    {
+        ReferenceStatus.Unchecked => "Not checked",
+        ReferenceStatus.Used => "Used",
+        ReferenceStatus.UsedViaMigration => "Used via migration",
+        ReferenceStatus.Missing => "Missing",
+        ReferenceStatus.PresentDisabled => "Disabled",
+        ReferenceStatus.GameMismatch => "Game mismatch",
+        _ => status.ToString()
+    };
+
+    private bool FilterCard(object obj) => obj is CardItemViewModel card && card.Matches(SearchText);
+}

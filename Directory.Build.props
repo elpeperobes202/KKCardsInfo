@@ -1,0 +1,16 @@
+<Project>
+
+  <PropertyGroup>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    <EnforceCodeStyleInBuild>false</EnforceCodeStyleInBuild>
+    <Product>KKCardsInfo</Product>
+    <Company>KKCardsInfo</Company>
+    <Version>1.0.0</Version>
+    <Copyright>MIT License</Copyright>
+    <DebugType>embedded</DebugType>
+  </PropertyGroup>
+
+</Project>

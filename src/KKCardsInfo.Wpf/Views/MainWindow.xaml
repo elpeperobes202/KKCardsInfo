@@ -1,0 +1,535 @@
+<Window x:Class="KKCardsInfo.Wpf.Views.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+        xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+        mc:Ignorable="d"
+        d:DesignHeight="900"
+        d:DesignWidth="1440"
+        Title="KKCardsInfo"
+        Width="1440"
+        Height="900"
+        MinWidth="1120"
+        MinHeight="720"
+        WindowStartupLocation="CenterScreen"
+        WindowState="Maximized"
+        Background="{StaticResource WindowBackgroundBrush}"
+        Foreground="{StaticResource TextBrush}"
+        FontFamily="Segoe UI"
+        UseLayoutRounding="True"
+        TextOptions.TextFormattingMode="Display">
+
+    <Grid Margin="18,14,18,12">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <Grid Grid.Row="0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Bottom">
+                <TextBlock Text="KKCardsInfo"
+                           FontSize="22"
+                           FontWeight="Bold"
+                           Foreground="{StaticResource TextBrush}"
+                           VerticalAlignment="Center"/>
+                <TextBlock Text="Koikatsu card dependency inspector"
+                           FontSize="13"
+                           Foreground="{StaticResource MutedBrush}"
+                           Margin="12,0,0,3"
+                           VerticalAlignment="Bottom"/>
+            </StackPanel>
+            <TextBlock Grid.Column="1"
+                       Text="{Binding SummaryText}"
+                       Foreground="{StaticResource MutedBrush}"
+                       FontSize="12.5"
+                       VerticalAlignment="Bottom"
+                       Margin="0,0,0,3"/>
+        </Grid>
+
+        <WrapPanel Grid.Row="1" Margin="0,12,0,6" Orientation="Horizontal">
+            <Button Content="Add Cards..."
+                    Style="{StaticResource PrimaryButton}"
+                    Command="{Binding AddCardsCommand}"
+                    IsEnabled="{Binding IsNotBusy}"
+                    Margin="0,0,8,6"
+                    ToolTip="Select one or more .png character or scene cards"/>
+            <Button Content="Add Folder..."
+                    Command="{Binding AddFolderCommand}"
+                    IsEnabled="{Binding IsNotBusy}"
+                    Margin="0,0,8,6"
+                    ToolTip="Recursively add all .png cards from a folder"/>
+            <Button Content="Remove Selected"
+                    Command="{Binding RemoveSelectedCommand}"
+                    IsEnabled="{Binding IsNotBusy}"
+                    Margin="0,0,8,6"
+                    ToolTip="Remove the selected card from the list"/>
+            <Button Content="Clear Cards"
+                    Command="{Binding ClearCardsCommand}"
+                    IsEnabled="{Binding IsNotBusy}"
+                    Margin="0,0,16,6"
+                    ToolTip="Remove every card from the list"/>
+            <Button Content="Load Mods Folder..."
+                    Style="{StaticResource PrimaryButton}"
+                    Command="{Binding LoadModsFolderCommand}"
+                    IsEnabled="{Binding IsNotBusy}"
+                    Margin="0,0,8,6"
+                    ToolTip="Scan a folder recursively for .zipmod and .zip archives"/>
+            <Button Content="Clear Mods"
+                    Command="{Binding ClearModsCommand}"
+                    IsEnabled="{Binding IsNotBusy}"
+                    Margin="0,0,8,6"
+                    ToolTip="Forget the loaded mods folder"/>
+            <Button Content="Cancel"
+                    Style="{StaticResource DangerButton}"
+                    Command="{Binding CancelCommand}"
+                    IsEnabled="{Binding IsBusy}"
+                    Margin="0,0,16,6"
+                    ToolTip="Cancel the current operation"/>
+
+            <StackPanel Orientation="Horizontal" Margin="0,0,14,6" VerticalAlignment="Center">
+                <TextBlock Text="Search"
+                           Style="{StaticResource SectionTitle}"
+                           VerticalAlignment="Center"
+                           Margin="0,0,6,0"/>
+                <TextBox Width="210"
+                         Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}"
+                         IsEnabled="{Binding IsNotBusy}"
+                         VerticalAlignment="Center"/>
+            </StackPanel>
+            <CheckBox Content="Show thumbnails"
+                      IsChecked="{Binding ShowThumbnails, Mode=TwoWay}"
+                      VerticalAlignment="Center"
+                      Margin="0,0,0,6"
+                      ToolTip="Uncheck for metadata-only mode; preview images are not decoded or shown"/>
+        </WrapPanel>
+
+        <Grid Grid.Row="2"
+              Margin="0,0,0,8"
+              Visibility="{Binding IsBusy, Converter={StaticResource BoolToVisibility}}">
+            <ProgressBar Height="4"
+                         Minimum="0"
+                         Maximum="{Binding ProgressMaximum}"
+                         Value="{Binding ProgressValue}"
+                         IsIndeterminate="{Binding IsProgressIndeterminate}"
+                         Foreground="{StaticResource AccentBrush}"
+                         Background="#1D2634"
+                         BorderThickness="0"/>
+        </Grid>
+
+        <Grid Grid.Row="3">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="360"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+
+            <Border Grid.Column="0"
+                    Background="{StaticResource SurfaceBrush}"
+                    BorderBrush="{StaticResource BorderBrush}"
+                    BorderThickness="1"
+                    CornerRadius="8"
+                    Padding="10">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
+                    <Grid Grid.Row="0" Margin="2,0,2,8">
+                        <TextBlock Text="{Binding CardListHeader}"
+                                   FontSize="14"
+                                   FontWeight="SemiBold"
+                                   Foreground="{StaticResource TextBrush}"/>
+                        <TextBlock Text="Select a card to inspect"
+                                   FontSize="11.5"
+                                   Foreground="{StaticResource FaintBrush}"
+                                   HorizontalAlignment="Right"
+                                   VerticalAlignment="Center"/>
+                    </Grid>
+                    <Grid Grid.Row="1">
+                        <ListBox ItemsSource="{Binding CardsView}"
+                                 SelectedItem="{Binding SelectedCard, Mode=TwoWay}"
+                                 Style="{StaticResource CardListBox}"
+                                 ItemContainerStyle="{StaticResource CardListItem}">
+                            <ListBox.ItemTemplate>
+                                <DataTemplate>
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto"/>
+                                            <ColumnDefinition Width="*"/>
+                                        </Grid.ColumnDefinitions>
+                                        <Border Grid.Column="0"
+                                                Width="46"
+                                                Height="62"
+                                                CornerRadius="4"
+                                                Background="{StaticResource InputBackgroundBrush}"
+                                                Margin="0,0,10,0"
+                                                ClipToBounds="True"
+                                                Visibility="{Binding DataContext.ShowThumbnails, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource BoolToVisibility}}">
+                                            <Grid>
+                                                <TextBlock Text="No preview"
+                                                           FontSize="9"
+                                                           Foreground="{StaticResource FaintBrush}"
+                                                           HorizontalAlignment="Center"
+                                                           VerticalAlignment="Center"/>
+                                                <Image Source="{Binding Thumbnail}"
+                                                       Stretch="Uniform"
+                                                       RenderOptions.BitmapScalingMode="HighQuality"/>
+                                            </Grid>
+                                        </Border>
+                                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                            <TextBlock Text="{Binding DisplayName}"
+                                                       FontWeight="SemiBold"
+                                                       FontSize="13.5"
+                                                       TextTrimming="CharacterEllipsis"
+                                                       ToolTip="{Binding DisplayName}"/>
+                                            <TextBlock Text="{Binding FileName}"
+                                                       Foreground="{StaticResource MutedBrush}"
+                                                       FontSize="11.5"
+                                                       TextTrimming="CharacterEllipsis"
+                                                       Margin="0,1,0,0"/>
+                                            <TextBlock Foreground="{StaticResource FaintBrush}"
+                                                       FontSize="11"
+                                                       Margin="0,3,0,0"
+                                                       TextTrimming="CharacterEllipsis">
+                                                <Run Text="{Binding GameText, Mode=OneWay}"/><Run Text=" · "/><Run Text="{Binding TypeText, Mode=OneWay}"/><Run Text=" · "/><Run Text="{Binding SizeText, Mode=OneWay}"/>
+                                            </TextBlock>
+                                            <TextBlock Text="{Binding AnalysisStatus}"
+                                                       Foreground="{StaticResource AccentBrush}"
+                                                       FontSize="11.5"
+                                                       Margin="0,3,0,0"
+                                                       TextTrimming="CharacterEllipsis"
+                                                       ToolTip="{Binding AnalysisStatus}"/>
+                                        </StackPanel>
+                                    </Grid>
+                                </DataTemplate>
+                            </ListBox.ItemTemplate>
+                        </ListBox>
+                        <TextBlock Text="No cards loaded.&#x0a;Use Add Cards... or Add Folder... to begin."
+                                   Style="{StaticResource EmptyHintText}"
+                                   Visibility="{Binding HasCards, Converter={StaticResource InverseBoolToVisibility}}"/>
+                    </Grid>
+                </Grid>
+            </Border>
+
+            <Grid Grid.Column="1" Margin="16,0,0,0">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="*"/>
+                </Grid.RowDefinitions>
+
+                <Border Grid.Row="0"
+                        Background="{StaticResource SurfaceBrush}"
+                        BorderBrush="{StaticResource BorderBrush}"
+                        BorderThickness="1"
+                        CornerRadius="8"
+                        Padding="14"
+                        Margin="0,0,0,10"
+                        Visibility="{Binding HasSelectedCard, Converter={StaticResource BoolToVisibility}}">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <Border Grid.Column="0"
+                                Width="124"
+                                Height="174"
+                                CornerRadius="6"
+                                Background="{StaticResource InputBackgroundBrush}"
+                                BorderBrush="{StaticResource BorderBrush}"
+                                BorderThickness="1"
+                                Margin="0,0,16,0"
+                                ClipToBounds="True"
+                                Visibility="{Binding ShowThumbnails, Converter={StaticResource BoolToVisibility}}">
+                            <Grid>
+                                <TextBlock Text="No preview"
+                                           FontSize="11"
+                                           Foreground="{StaticResource FaintBrush}"
+                                           HorizontalAlignment="Center"
+                                           VerticalAlignment="Center"/>
+                                <Image Source="{Binding SelectedCard.Thumbnail}"
+                                       Stretch="Uniform"
+                                       RenderOptions.BitmapScalingMode="HighQuality"/>
+                            </Grid>
+                        </Border>
+                        <StackPanel Grid.Column="1">
+                            <TextBlock Text="{Binding SelectedCard.DisplayName}"
+                                       FontSize="18"
+                                       FontWeight="Bold"
+                                       Foreground="{StaticResource TextBrush}"
+                                       TextTrimming="CharacterEllipsis"
+                                       ToolTip="{Binding SelectedCard.DisplayName}"/>
+                            <WrapPanel Orientation="Horizontal" Margin="0,7,0,0">
+                                <Border Background="{StaticResource SurfaceAltBrush}"
+                                        BorderBrush="{StaticResource BorderBrush}"
+                                        BorderThickness="1"
+                                        CornerRadius="10"
+                                        Padding="8,2"
+                                        Margin="0,0,6,4">
+                                    <TextBlock Text="{Binding SelectedCard.GameText}" FontSize="11.5" Foreground="{StaticResource TextBrush}"/>
+                                </Border>
+                                <Border Background="{StaticResource SurfaceAltBrush}"
+                                        BorderBrush="{StaticResource BorderBrush}"
+                                        BorderThickness="1"
+                                        CornerRadius="10"
+                                        Padding="8,2"
+                                        Margin="0,0,6,4">
+                                    <TextBlock Text="{Binding SelectedCard.TypeText}" FontSize="11.5" Foreground="{StaticResource TextBrush}"/>
+                                </Border>
+                                <Border Background="{StaticResource SurfaceAltBrush}"
+                                        BorderBrush="{StaticResource BorderBrush}"
+                                        BorderThickness="1"
+                                        CornerRadius="10"
+                                        Padding="8,2"
+                                        Margin="0,0,6,4">
+                                    <TextBlock Text="{Binding SelectedCard.SizeText}" FontSize="11.5" Foreground="{StaticResource TextBrush}"/>
+                                </Border>
+                                <Border Background="{StaticResource SurfaceAltBrush}"
+                                        BorderBrush="{StaticResource BorderBrush}"
+                                        BorderThickness="1"
+                                        CornerRadius="10"
+                                        Padding="8,2"
+                                        Margin="0,0,6,4"
+                                        Visibility="{Binding SelectedCard.IsScene, Converter={StaticResource BoolToVisibility}}">
+                                    <TextBlock Text="{Binding SelectedCard.EmbeddedCharactersText}" FontSize="11.5" Foreground="{StaticResource TextBrush}"/>
+                                </Border>
+                            </WrapPanel>
+                            <TextBlock Text="{Binding SelectedStatusSummary}"
+                                       FontSize="12.5"
+                                       Foreground="{StaticResource MutedBrush}"
+                                       TextWrapping="Wrap"
+                                       Margin="0,4,0,0"/>
+                            <Grid Margin="0,9,0,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0"
+                                           Text="File"
+                                           Style="{StaticResource SectionTitle}"
+                                           VerticalAlignment="Center"
+                                           Margin="0,0,8,0"/>
+                                <TextBlock Grid.Column="1"
+                                           Text="{Binding SelectedCard.FileName}"
+                                           Foreground="{StaticResource TextBrush}"
+                                           FontSize="12"
+                                           TextTrimming="CharacterEllipsis"
+                                           ToolTip="{Binding SelectedCard.FileName}"
+                                           VerticalAlignment="Center"/>
+                            </Grid>
+                            <TextBox Text="{Binding SelectedCard.FilePath, Mode=OneWay}"
+                                     IsReadOnly="True"
+                                     FontSize="11.5"
+                                     Padding="7,4"
+                                     Margin="0,7,0,0"
+                                     ToolTip="{Binding SelectedCard.FilePath}"/>
+                        </StackPanel>
+                    </Grid>
+                </Border>
+
+                <Border Grid.Row="1"
+                        Background="{StaticResource WarningBannerBrush}"
+                        BorderBrush="{StaticResource WarningBorderBrush}"
+                        BorderThickness="1"
+                        CornerRadius="8"
+                        Padding="12,9"
+                        Margin="0,0,0,10"
+                        Visibility="{Binding ShowSelectedWarnings, Converter={StaticResource BoolToVisibility}}">
+                    <StackPanel>
+                        <TextBlock Text="{Binding SelectedWarningsHeader}"
+                                   FontSize="12.5"
+                                   FontWeight="SemiBold"
+                                   Foreground="{StaticResource WarningBrush}"/>
+                        <ScrollViewer MaxHeight="76" VerticalScrollBarVisibility="Auto" Margin="0,4,0,0">
+                            <ItemsControl ItemsSource="{Binding SelectedWarnings}">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <TextBlock Text="{Binding}"
+                                                   FontSize="12"
+                                                   Foreground="#FDE68A"
+                                                   TextWrapping="Wrap"
+                                                   Margin="0,1"/>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </ScrollViewer>
+                    </StackPanel>
+                </Border>
+
+                <Border Grid.Row="2" Style="{StaticResource TabContentBorder}" Padding="0">
+                    <TabControl Margin="8,4,8,8">
+                        <TabItem Header="{Binding ReferencesTabHeader}">
+                            <Grid Margin="4,6,4,4">
+                                <DataGrid ItemsSource="{Binding SelectedReferences}">
+                                    <DataGrid.Columns>
+                                        <DataGridTextColumn Header="Mod" Binding="{Binding ModName, Mode=OneWay}" ElementStyle="{StaticResource CellText}" Width="2*"/>
+                                        <DataGridTextColumn Header="GUID" Binding="{Binding Guid, Mode=OneWay}" ElementStyle="{StaticResource CellText}" Width="1.7*"/>
+                                        <DataGridTextColumn Header="Status" Binding="{Binding Status, Mode=OneWay}" ElementStyle="{StaticResource CellText}" Width="135"/>
+                                        <DataGridTextColumn Header="Source(s)" Binding="{Binding Sources, Mode=OneWay}" ElementStyle="{StaticResource CellText}" Width="1.6*"/>
+                                        <DataGridTextColumn Header="Uses" Binding="{Binding Occurrences, Mode=OneWay}" ElementStyle="{StaticResource CellText}" Width="55"/>
+                                        <DataGridTextColumn Header="Version" Binding="{Binding Version, Mode=OneWay}" ElementStyle="{StaticResource CellText}" Width="85"/>
+                                        <DataGridTextColumn Header="Details" Binding="{Binding Details, Mode=OneWay}" ElementStyle="{StaticResource CellText}" Width="2*"/>
+                                    </DataGrid.Columns>
+                                </DataGrid>
+                                <TextBlock Panel.ZIndex="1"
+                                           Text="{Binding EmptyReferencesText}"
+                                           Style="{StaticResource EmptyHintText}"
+                                           Visibility="{Binding HasSelectedReferences, Converter={StaticResource InverseBoolToVisibility}}"/>
+                            </Grid>
+                        </TabItem>
+
+                        <TabItem Header="{Binding MissingTabHeader}">
+                            <Grid Margin="4,6,4,4">
+                                <DataGrid ItemsSource="{Binding MissingModRows}">
+                                    <DataGrid.Columns>
+                                        <DataGridTextColumn Header="Mod" Binding="{Binding Name, Mode=OneWay}" ElementStyle="{StaticResource CellText}" Width="1.6*"/>
+                                        <DataGridTextColumn Header="GUID" Binding="{Binding Guid, Mode=OneWay}" ElementStyle="{StaticResource CellText}" Width="1.7*"/>
+                                        <DataGridTextColumn Header="Cards" Binding="{Binding CardCount, Mode=OneWay}" ElementStyle="{StaticResource CellText}" Width="60"/>
+                                        <DataGridTextColumn Header="Uses" Binding="{Binding Occurrences, Mode=OneWay}" ElementStyle="{StaticResource CellText}" Width="60"/>
+                                        <DataGridTextColumn Header="Affected cards" Binding="{Binding AffectedCards, Mode=OneWay}" ElementStyle="{StaticResource CellText}" Width="2.4*"/>
+                                    </DataGrid.Columns>
+                                </DataGrid>
+                                <TextBlock Panel.ZIndex="1"
+                                           Text="{Binding EmptyMissingText}"
+                                           Style="{StaticResource EmptyHintText}"
+                                           Visibility="{Binding HasMissingMods, Converter={StaticResource InverseBoolToVisibility}}"/>
+                            </Grid>
+                        </TabItem>
+
+                        <TabItem Header="{Binding UnusedTabHeader}">
+                            <Grid Margin="4,6,4,4">
+                                <DataGrid ItemsSource="{Binding UnusedMods}">
+                                    <DataGrid.Columns>
+                                        <DataGridTextColumn Header="Mod" Binding="{Binding DisplayName, Mode=OneWay}" ElementStyle="{StaticResource CellText}" Width="1.6*"/>
+                                        <DataGridTextColumn Header="Version" Binding="{Binding Version, Mode=OneWay}" ElementStyle="{StaticResource CellText}" Width="80"/>
+                                        <DataGridTextColumn Header="GUID" Binding="{Binding Guid, Mode=OneWay}" ElementStyle="{StaticResource CellText}" Width="1.7*"/>
+                                        <DataGridTextColumn Header="Games" Binding="{Binding Games, Mode=OneWay}" ElementStyle="{StaticResource CellText}" Width="1.3*"/>
+                                        <DataGridTextColumn Header="File" Binding="{Binding RelativePath, Mode=OneWay}" ElementStyle="{StaticResource CellText}" Width="2.2*"/>
+                                    </DataGrid.Columns>
+                                </DataGrid>
+                                <TextBlock Panel.ZIndex="1"
+                                           Text="{Binding EmptyUnusedText}"
+                                           Style="{StaticResource EmptyHintText}"
+                                           Visibility="{Binding HasUnusedMods, Converter={StaticResource InverseBoolToVisibility}}"/>
+                            </Grid>
+                        </TabItem>
+
+                        <TabItem Header="{Binding PossibleTabHeader}">
+                            <Grid Margin="4,6,4,4">
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="*"/>
+                                </Grid.RowDefinitions>
+                                <Border Grid.Row="0"
+                                        Background="{StaticResource InfoBannerBrush}"
+                                        BorderBrush="{StaticResource InfoBorderBrush}"
+                                        BorderThickness="1"
+                                        CornerRadius="6"
+                                        Padding="10,7"
+                                        Margin="0,0,0,6">
+                                    <TextBlock TextWrapping="Wrap"
+                                               FontSize="12"
+                                               Foreground="#BBD7FF"
+                                               Text="Heuristic only — raw GUID strings found in card data that are not structured Sideloader references. These matches never mark a mod as used or missing."/>
+                                </Border>
+                                <Grid Grid.Row="1">
+                                    <DataGrid ItemsSource="{Binding PossibleReferenceRows}">
+                                        <DataGrid.Columns>
+                                            <DataGridTextColumn Header="Card" Binding="{Binding CardName, Mode=OneWay}" ElementStyle="{StaticResource CellText}" Width="1.2*"/>
+                                            <DataGridTextColumn Header="Card file" Binding="{Binding CardFile, Mode=OneWay}" ElementStyle="{StaticResource CellText}" Width="1.2*"/>
+                                            <DataGridTextColumn Header="Mod" Binding="{Binding ModName, Mode=OneWay}" ElementStyle="{StaticResource CellText}" Width="1.4*"/>
+                                            <DataGridTextColumn Header="GUID" Binding="{Binding Guid, Mode=OneWay}" ElementStyle="{StaticResource CellText}" Width="1.7*"/>
+                                            <DataGridTextColumn Header="Hits" Binding="{Binding Hits, Mode=OneWay}" ElementStyle="{StaticResource CellText}" Width="55"/>
+                                            <DataGridTextColumn Header="State" Binding="{Binding State, Mode=OneWay}" ElementStyle="{StaticResource CellText}" Width="105"/>
+                                            <DataGridTextColumn Header="Mod file" Binding="{Binding ModFile, Mode=OneWay}" ElementStyle="{StaticResource CellText}" Width="2*"/>
+                                        </DataGrid.Columns>
+                                    </DataGrid>
+                                    <TextBlock Panel.ZIndex="1"
+                                               Text="{Binding EmptyPossibleText}"
+                                               Style="{StaticResource EmptyHintText}"
+                                               Visibility="{Binding HasPossibleReferences, Converter={StaticResource InverseBoolToVisibility}}"/>
+                                </Grid>
+                            </Grid>
+                        </TabItem>
+
+                        <TabItem Header="{Binding LoadedTabHeader}">
+                            <Grid Margin="4,6,4,4">
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="*"/>
+                                </Grid.RowDefinitions>
+                                <TextBlock Grid.Row="0"
+                                           Text="{Binding ModsSourceText}"
+                                           Foreground="{StaticResource MutedBrush}"
+                                           FontSize="11.5"
+                                           TextTrimming="CharacterEllipsis"
+                                           ToolTip="{Binding ModsSourceText}"
+                                           Margin="4,0,4,6"/>
+                                <Grid Grid.Row="1">
+                                    <DataGrid ItemsSource="{Binding LoadedModRows}">
+                                        <DataGrid.Columns>
+                                            <DataGridTextColumn Header="Mod" Binding="{Binding Name, Mode=OneWay}" ElementStyle="{StaticResource CellText}" Width="1.5*"/>
+                                            <DataGridTextColumn Header="Version" Binding="{Binding Version, Mode=OneWay}" ElementStyle="{StaticResource CellText}" Width="75"/>
+                                            <DataGridTextColumn Header="Status" Binding="{Binding Status, Mode=OneWay}" ElementStyle="{StaticResource CellText}" Width="82"/>
+                                            <DataGridTextColumn Header="GUID" Binding="{Binding Guid, Mode=OneWay}" ElementStyle="{StaticResource CellText}" Width="1.6*"/>
+                                            <DataGridTextColumn Header="Games" Binding="{Binding Games, Mode=OneWay}" ElementStyle="{StaticResource CellText}" Width="1.3*"/>
+                                            <DataGridTextColumn Header="File" Binding="{Binding File, Mode=OneWay}" ElementStyle="{StaticResource CellText}" Width="1.8*"/>
+                                            <DataGridTextColumn Header="Note" Binding="{Binding Note, Mode=OneWay}" ElementStyle="{StaticResource CellText}" Width="1.6*"/>
+                                        </DataGrid.Columns>
+                                    </DataGrid>
+                                    <TextBlock Panel.ZIndex="1"
+                                               Text="{Binding EmptyLoadedModsText}"
+                                               Style="{StaticResource EmptyHintText}"
+                                               Visibility="{Binding HasLoadedModRows, Converter={StaticResource InverseBoolToVisibility}}"/>
+                                </Grid>
+                            </Grid>
+                        </TabItem>
+
+                        <TabItem Header="{Binding DiagnosticsTabHeader}">
+                            <Grid Margin="4,6,4,4">
+                                <DataGrid ItemsSource="{Binding DiagnosticRows}">
+                                    <DataGrid.Columns>
+                                        <DataGridTextColumn Header="Severity" Binding="{Binding Severity, Mode=OneWay}" ElementStyle="{StaticResource CellText}" Width="80"/>
+                                        <DataGridTextColumn Header="Source" Binding="{Binding Source, Mode=OneWay}" ElementStyle="{StaticResource CellText}" Width="80"/>
+                                        <DataGridTextColumn Header="File" Binding="{Binding File, Mode=OneWay}" ElementStyle="{StaticResource CellText}" Width="1.4*"/>
+                                        <DataGridTextColumn Header="Message" Binding="{Binding Message, Mode=OneWay}" ElementStyle="{StaticResource CellText}" Width="3*"/>
+                                    </DataGrid.Columns>
+                                </DataGrid>
+                                <TextBlock Panel.ZIndex="1"
+                                           Text="No diagnostics. Everything loaded cleanly."
+                                           Style="{StaticResource EmptyHintText}"
+                                           Visibility="{Binding HasDiagnostics, Converter={StaticResource InverseBoolToVisibility}}"/>
+                            </Grid>
+                        </TabItem>
+                    </TabControl>
+                </Border>
+            </Grid>
+        </Grid>
+
+        <Grid Grid.Row="4" Margin="2,10,2,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <TextBlock Grid.Column="0"
+                       Text="{Binding StatusMessage}"
+                       Foreground="{StaticResource MutedBrush}"
+                       FontSize="12"
+                       TextTrimming="CharacterEllipsis"
+                       ToolTip="{Binding StatusMessage}"
+                       VerticalAlignment="Center"/>
+            <TextBlock Grid.Column="1"
+                       Text="{Binding SummaryText}"
+                       Foreground="{StaticResource FaintBrush}"
+                       FontSize="12"
+                       Margin="16,0,0,0"
+                       VerticalAlignment="Center"/>
+        </Grid>
+    </Grid>
+</Window>
