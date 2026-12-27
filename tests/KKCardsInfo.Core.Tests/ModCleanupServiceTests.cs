@@ -162,6 +162,75 @@ public class ModCleanupServiceTests
     }
 
     [Fact]
+    public void RecycleMods_classifies_outcomes_without_touching_unrecyclable_files()
+    {
+        var baseDir = Synthetic.CreateTempFolder();
+        try
+        {
+            var root = Path.Combine(baseDir, "game", "mods");
+            var fileA = Path.Combine(root, "a.zipmod");
+            var fileB = Path.Combine(root, "b.zipmod");
+            var fileC = Path.Combine(root, "c.zipmod");
+            Directory.CreateDirectory(root);
+            File.WriteAllText(fileA, "a");
+            File.WriteAllText(fileB, "b");
+            File.WriteAllText(fileC, "c");
+            var set = SetWith(root, Mod(fileA, "a.zipmod"), Mod(fileB, "b.zipmod"), Mod(fileC, "c.zipmod"));
+            var service = new FakeRecycleBinService(path =>
+                path == fileA ? new RecycleFileResult(RecycleFileOutcome.Recycled) :
+                path == fileB ? new RecycleFileResult(RecycleFileOutcome.CannotRecycle, "Too large for Recycle Bin.") :
+                new RecycleFileResult(RecycleFileOutcome.Failed, "File is locked."));
+
+            var result = ModCleanupService.RecycleMods(set, set.Mods, service);
+
+            Assert.Single(result.Recycled);
+            Assert.Equal(fileA, result.Recycled[0].FilePath);
+            var rejection = Assert.Single(result.CannotRecycle);
+            Assert.Equal(fileB, rejection.Mod.FilePath);
+            Assert.Equal("Too large for Recycle Bin.", rejection.Reason);
+            var failure = Assert.Single(result.Failed);
+            Assert.Equal(fileC, failure.Mod.FilePath);
+            Assert.Equal("File is locked.", failure.Error);
+            Assert.False(result.Cancelled);
+            Assert.True(File.Exists(fileB));
+            Assert.True(File.Exists(fileC));
+        }
+        finally
+        {
+            Synthetic.CleanupTempFolder(baseDir);
+        }
+    }
+
+    [Fact]
+    public void RecycleMods_reports_missing_files_and_respects_cancellation()
+    {
+        var baseDir = Synthetic.CreateTempFolder();
+        try
+        {
+            var root = Path.Combine(baseDir, "game", "mods");
+            var missing = Path.Combine(root, "missing.zipmod");
+            Directory.CreateDirectory(root);
+            var set = SetWith(root, Mod(missing, "missing.zipmod"));
+            var service = new FakeRecycleBinService(_ => new RecycleFileResult(RecycleFileOutcome.Recycled));
+
+            var result = ModCleanupService.RecycleMods(set, set.Mods, service);
+            Assert.Single(result.Failed);
+            Assert.Contains("no longer exists", result.Failed[0].Error, StringComparison.OrdinalIgnoreCase);
+            Assert.Empty(service.Attempted);
+
+            using var cts = new CancellationTokenSource();
+            cts.Cancel();
+            var canceled = ModCleanupService.RecycleMods(set, set.Mods, service, cts.Token);
+            Assert.True(canceled.Cancelled);
+            Assert.Empty(canceled.Failed);
+        }
+        finally
+        {
+            Synthetic.CleanupTempFolder(baseDir);
+        }
+    }
+
+    [Fact]
     public void Operations_stop_when_cancelled_and_keep_partial_result()
     {
         var baseDir = Synthetic.CreateTempFolder();
@@ -200,6 +269,23 @@ public class ModCleanupServiceTests
         RelativePath = relativePath,
         IsActive = true
     };
+
+    private sealed class FakeRecycleBinService : IRecycleBinService
+    {
+        private readonly Func<string, RecycleFileResult> _handler;
+        public List<string> Attempted { get; } = new();
+
+        public FakeRecycleBinService(Func<string, RecycleFileResult> handler)
+        {
+            _handler = handler;
+        }
+
+        public RecycleFileResult Recycle(string filePath)
+        {
+            Attempted.Add(filePath);
+            return _handler(filePath);
+        }
+    }
 
     private sealed class RecordingRemover : IModFileRemover
     {

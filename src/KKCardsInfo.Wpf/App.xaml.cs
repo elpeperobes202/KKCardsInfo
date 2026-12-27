@@ -27,6 +27,7 @@ public partial class App : Application
     {
         AppLog.Error("Unhandled UI exception", e.Exception);
         e.Handled = true;
+        BusyCursor.Reset();
         if (_showingFatalDialog)
             return;
 
@@ -60,5 +61,11 @@ public partial class App : Application
     {
         AppLog.Error("Unobserved task exception", e.Exception);
         e.SetObserved();
+    }
+
+    protected override void OnExit(ExitEventArgs e)
+    {
+        BusyCursor.Reset();
+        base.OnExit(e);
     }
 }

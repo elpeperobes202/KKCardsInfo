@@ -1,10 +1,18 @@
 using System.IO;
 using System.Windows;
 using KKCardsInfo.Core.Configuration;
+using KKCardsInfo.Core.Mods;
 using Microsoft.Win32;
 using KKCardsInfo.Wpf.Views;
 
 namespace KKCardsInfo.Wpf.Services;
+
+public enum UnrecyclableModsAction
+{
+    LeaveInPlace,
+    MoveToUnusedMods,
+    DeletePermanently
+}
 
 public enum ModFolderLoadAction
 {
@@ -31,6 +39,7 @@ public interface IDialogService
     void ShowLongText(string title, string heading, string message, bool isError = false);
     AppSettings? ShowSettings(AppSettings current, string settingsPath, string logPath, bool usingFallback);
     void ShowAbout();
+    UnrecyclableModsAction AskUnrecyclableModsAction(IReadOnlyList<ModRecycleRejection> files);
 }
 
 public sealed class WpfDialogService : IDialogService
@@ -39,6 +48,7 @@ public sealed class WpfDialogService : IDialogService
 
     public string[]? PickCardFiles()
     {
+        using var _ = BusyCursor.Suppress();
         var dialog = new OpenFileDialog
         {
             Title = "Add Koikatsu cards",
@@ -58,6 +68,7 @@ public sealed class WpfDialogService : IDialogService
 
     public string? PickFolder(string title)
     {
+        using var _ = BusyCursor.Suppress();
         var dialog = new OpenFolderDialog
         {
             Title = title,
@@ -73,11 +84,15 @@ public sealed class WpfDialogService : IDialogService
         return dialog.FolderName;
     }
 
-    public bool Confirm(string title, string message) =>
-        MessageBox.Show(message, title, MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes;
+    public bool Confirm(string title, string message)
+    {
+        using var _ = BusyCursor.Suppress();
+        return MessageBox.Show(message, title, MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes;
+    }
 
     public bool ConfirmWithTone(string title, string message, ConfirmationTone tone)
     {
+        using var _ = BusyCursor.Suppress();
         var icon = tone switch
         {
             ConfirmationTone.StrongWarning => MessageBoxImage.Warning,
@@ -87,11 +102,15 @@ public sealed class WpfDialogService : IDialogService
         return MessageBox.Show(message, title, MessageBoxButton.YesNo, icon) == MessageBoxResult.Yes;
     }
 
-    public void ShowInfo(string title, string message) =>
+    public void ShowInfo(string title, string message)
+    {
+        using var _ = BusyCursor.Suppress();
         MessageBox.Show(message, title, MessageBoxButton.OK, MessageBoxImage.Information);
+    }
 
     public ModFolderLoadAction AskModFolderAction(string newFolder)
     {
+        using var _ = BusyCursor.Suppress();
         var message =
             "Mods are already loaded.\n\n" +
             $"New folder:\n{newFolder}\n\n" +
@@ -109,6 +128,7 @@ public sealed class WpfDialogService : IDialogService
 
     public void ShowLongText(string title, string heading, string message, bool isError = false)
     {
+        using var _ = BusyCursor.Suppress();
         var dialog = new LongTextDialog(title, heading, message, isError);
         if (Application.Current?.MainWindow is { IsLoaded: true } owner && !ReferenceEquals(owner, dialog))
             dialog.Owner = owner;
@@ -117,6 +137,7 @@ public sealed class WpfDialogService : IDialogService
 
     public AppSettings? ShowSettings(AppSettings current, string settingsPath, string logPath, bool usingFallback)
     {
+        using var _ = BusyCursor.Suppress();
         var dialog = new SettingsWindow(current, settingsPath, logPath, usingFallback);
         if (Application.Current?.MainWindow is { IsLoaded: true } owner && !ReferenceEquals(owner, dialog))
             dialog.Owner = owner;
@@ -125,9 +146,19 @@ public sealed class WpfDialogService : IDialogService
 
     public void ShowAbout()
     {
+        using var _ = BusyCursor.Suppress();
         var dialog = new InfoWindow();
         if (Application.Current?.MainWindow is { IsLoaded: true } owner && !ReferenceEquals(owner, dialog))
             dialog.Owner = owner;
         dialog.ShowDialog();
+    }
+
+    public UnrecyclableModsAction AskUnrecyclableModsAction(IReadOnlyList<ModRecycleRejection> files)
+    {
+        using var _ = BusyCursor.Suppress();
+        var dialog = new UnrecyclableModsDialog(files);
+        if (Application.Current?.MainWindow is { IsLoaded: true } owner && !ReferenceEquals(owner, dialog))
+            dialog.Owner = owner;
+        return dialog.ShowDialog() == true ? dialog.Result : UnrecyclableModsAction.LeaveInPlace;
     }
 }

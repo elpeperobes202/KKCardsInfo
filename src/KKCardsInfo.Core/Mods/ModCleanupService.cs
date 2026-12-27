@@ -5,6 +5,40 @@ public interface IModFileRemover
     void Remove(string filePath);
 }
 
+public sealed class PermanentFileRemover : IModFileRemover
+{
+    public void Remove(string filePath)
+    {
+        if (!File.Exists(filePath))
+            throw new FileNotFoundException("The mod file no longer exists.", filePath);
+        File.Delete(filePath);
+    }
+}
+
+public enum RecycleFileOutcome
+{
+    Failed = 0,
+    Recycled = 1,
+    CannotRecycle = 2
+}
+
+public readonly record struct RecycleFileResult(RecycleFileOutcome Outcome, string? Error = null);
+
+public interface IRecycleBinService
+{
+    RecycleFileResult Recycle(string filePath);
+}
+
+public sealed record ModRecycleRejection(ModInfo Mod, string? Reason);
+
+public sealed class ModRecycleResult
+{
+    public IReadOnlyList<ModInfo> Recycled { get; init; } = Array.Empty<ModInfo>();
+    public IReadOnlyList<ModRecycleRejection> CannotRecycle { get; init; } = Array.Empty<ModRecycleRejection>();
+    public IReadOnlyList<ModCleanupItemResult> Failed { get; init; } = Array.Empty<ModCleanupItemResult>();
+    public bool Cancelled { get; init; }
+}
+
 public sealed class ModCleanupItemResult
 {
     public required ModInfo Mod { get; init; }
@@ -139,6 +173,77 @@ public static class ModCleanupService
         {
             Items = items,
             UnusedModsFolder = unusedRoot,
+            Cancelled = cancelled
+        };
+    }
+
+    public static ModRecycleResult RecycleMods(
+        ModSet modSet,
+        IEnumerable<ModInfo> mods,
+        IRecycleBinService recycleBin,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(recycleBin);
+        var recycled = new List<ModInfo>();
+        var cannotRecycle = new List<ModRecycleRejection>();
+        var failed = new List<ModCleanupItemResult>();
+        var cancelled = false;
+
+        foreach (var requested in mods)
+        {
+            if (cancellationToken.IsCancellationRequested)
+            {
+                cancelled = true;
+                break;
+            }
+
+            var mod = ValidateRequestedMod(modSet, requested);
+            if (mod == null)
+            {
+                failed.Add(Failure(requested, "Mod is not part of the currently loaded mod set."));
+                continue;
+            }
+
+            var root = FindRoot(modSet, mod.FilePath);
+            if (root == null)
+            {
+                failed.Add(Failure(mod, "Could not determine the mods folder for this file."));
+                continue;
+            }
+
+            try
+            {
+                if (!File.Exists(mod.FilePath))
+                {
+                    failed.Add(Failure(mod, "The mod file no longer exists."));
+                    continue;
+                }
+
+                var result = recycleBin.Recycle(mod.FilePath);
+                switch (result.Outcome)
+                {
+                    case RecycleFileOutcome.Recycled:
+                        recycled.Add(mod);
+                        break;
+                    case RecycleFileOutcome.CannotRecycle:
+                        cannotRecycle.Add(new ModRecycleRejection(mod, result.Error));
+                        break;
+                    default:
+                        failed.Add(Failure(mod, result.Error ?? "Could not move the mod to the Recycle Bin."));
+                        break;
+                }
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException and not OperationCanceledException)
+            {
+                failed.Add(Failure(mod, ex.Message));
+            }
+        }
+
+        return new ModRecycleResult
+        {
+            Recycled = recycled,
+            CannotRecycle = cannotRecycle,
+            Failed = failed,
             Cancelled = cancelled
         };
     }

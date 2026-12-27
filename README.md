@@ -19,7 +19,9 @@ KKCardsInfo is a Windows desktop app that inspects Koikatsu and Koikatsu Sunshin
 - Classify each structured reference as **Used**, **Used via migration**, **Missing**, **Disabled**, **Game mismatch**, or **Not checked**.
 - Aggregate **Total missing mods** across all loaded cards/scenes (with a global summary banner and totals), list active **Unused mods**, show all **Loaded mods** with active/disabled/shadowed status, and collect **Diagnostics** with a scrollable full-message detail pane.
 - Select unused mods with File Explorer-style multi-selection (click, Ctrl+click, Shift+click, Ctrl+A); the selection summary shows count and total size. **Select all unused** asks for strong warning confirmation; **Select unused except Possible refs** uses a lighter confirmation, excludes mods listed under Possible references, and reports whether any were excluded. All moved mods go into one `unusedMods` folder next to the first loaded mods root (extra roots use subfolders); cross-volume moves fall back to copy+delete. Move selected mods there or send them to the Windows Recycle Bin; cleanup requires loaded cards and a completed analysis.
+- Recycle Bin cleanup uses a recycle-only Windows Shell operation and never silently falls back to permanent deletion. After a warning pre-confirmation, recyclable files are sent to the bin; all files Windows cannot recycle are left untouched, listed together in a scrollable batch dialog, and handled by user choice (move all to `unusedMods`, permanently delete with a second strong confirmation, or leave all in place). A scrollable post-action summary dialog always follows.
 - After a successful move to `unusedMods`, the folder opens in File Explorer once per Move action. Double-click a card/scene, unused mod, or loaded mod row to reveal it in File Explorer; the card detail pane also has an **Open in Explorer** button.
+- A wait cursor is shown while any operation is busy (loading, scanning, analysis, cleanup) and is suppressed while modal dialogs are open; it is always restored afterward or on exit.
 - Run a separate heuristic raw-GUID scan for **Possible references**; matches are shown in their own tab and never mark a mod as used or missing. GUIDs shorter than 6 characters are skipped, matches must be token-delimited, and large non-UAR binary plugin blobs (for example embedded textures) are skipped. See [`docs/plugin-compatibility.md`](docs/plugin-compatibility.md) for the plugin review.
 - Search cards/scenes by name, file, type, game, path, load error, or reference details (with a clear search hint/placeholder). Failed-to-load cards appear in the left list with error status; clicking a Diagnostics row selects the matching card. Long text areas support horizontal scrolling, with a **Wrap text** toggle in the long-text dialog.
 - Run card reading, mod scanning, and analysis in the background with smoothed ETA, progress, and **Cancel**. Card reading uses bounded parallelism, scene markers are found in one SIMD-accelerated pass, mod manifests are scanned in parallel, and raw-GUID heuristic scanning uses chunked dense Aho-Corasick scanning with bounded per-card/in-file parallelism, binary-range skipping, and byte-level scan progress.
@@ -61,7 +63,7 @@ dotnet publish src\KKCardsInfo.Wpf\KKCardsInfo.Wpf.csproj -c Release
 
 The default output is `src\KKCardsInfo.Wpf\bin\Release\net10.0-windows\win-x64\publish\KKCardsInfo.exe`.
 
-The built test project currently runs 123 synthetic-fixture tests.
+The built test project currently runs 125 synthetic-fixture tests.
 
 ## Project structure
 
@@ -83,9 +85,9 @@ KKCardsInfo/
     KKCardsInfo.Wpf/
       App.xaml
       Resources/Styles.xaml
-      Views/      MainWindow, SettingsWindow, InfoWindow, LongTextDialog
+      Views/      MainWindow, SettingsWindow, InfoWindow, LongTextDialog, UnrecyclableModsDialog
       ViewModels/ MainViewModel, CardItemViewModel, RowModels
-      Services/   DialogService, ThumbnailService, RecycleBinFileRemover, ExplorerService, AppLog, SettingsManager
+      Services/   DialogService, ThumbnailService, SafeRecycleBinService, ExplorerService, BusyCursor, AppLog, SettingsManager
       Converters/ InverseBoolToVisibilityConverter, StringEmptyToVisibilityConverter
   tests/
     KKCardsInfo.Core.Tests/

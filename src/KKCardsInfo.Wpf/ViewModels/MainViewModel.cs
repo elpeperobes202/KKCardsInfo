@@ -20,7 +20,8 @@ public sealed partial class MainViewModel : ObservableObject
     private readonly IDialogService _dialogs;
     private readonly SettingsManager _settings;
     private readonly IExplorerService _explorer = new WindowsExplorerService();
-    private readonly RecycleBinFileRemover _fileRemover = new();
+    private readonly IRecycleBinService _recycleBin = new SafeRecycleBinService();
+    private readonly IModFileRemover _permanentRemover = new PermanentFileRemover();
     private readonly ObservableCollection<CardItemViewModel> _cards = new();
     private readonly List<(string Path, string Message)> _cardErrors = new();
     private readonly List<(string File, string Message)> _cleanupErrors = new();
@@ -202,6 +203,7 @@ public sealed partial class MainViewModel : ObservableObject
     partial void OnIsBusyChanged(bool value)
     {
         OnPropertyChanged(nameof(IsNotBusy));
+        BusyCursor.SetBusy(value);
         NotifyCleanupCanExecute();
     }
 
@@ -728,19 +730,149 @@ public sealed partial class MainViewModel : ObservableObject
 
         var modSet = _modSet;
         var selected = _selectedUnusedMods.ToList();
-        if (!_dialogs.Confirm(
-                "Delete unused mods",
-                $"Send {selected.Count} selected unused mod(s) to the Windows Recycle Bin?\n\n{FormatModSelectionPreview(selected)}"))
+        var totalBytes = selected.Sum(m => Math.Max(0, m.FileSizeBytes));
+        if (!_dialogs.ConfirmWithTone(
+                "Send unused mods to Recycle Bin",
+                $"Send {selected.Count} selected unused mod(s) ({CardItemViewModel.FormatSize(totalBytes)}) to the Windows Recycle Bin?\n\n" +
+                $"{FormatModSelectionPreview(selected)}\n\n" +
+                "If Windows cannot recycle a file, it will be left untouched and you will be asked what to do with all such files.",
+                ConfirmationTone.StrongWarning))
             return;
 
         var cts = BeginOperation();
         var ct = cts.Token;
+        string? summaryHeading = null;
+        string? summaryText = null;
+        string? unusedFolderToOpen = null;
         try
         {
-            StatusMessage = "Sending unused mods to the Recycle Bin...";
+            StatusMessage = "Sending mods to the Recycle Bin...";
             IsProgressIndeterminate = true;
-            var result = await Task.Run(() => ModCleanupService.DeleteMods(modSet, selected, _fileRemover, ct), CancellationToken.None);
-            await CompleteCleanupAsync(modSet, result, "Sent", "the Recycle Bin", ct);
+            var recycleResult = await Task.Run(
+                () => ModCleanupService.RecycleMods(modSet, selected, _recycleBin, ct),
+                CancellationToken.None);
+            var failedItems = recycleResult.Failed.ToList();
+            var removedPaths = new List<string>(recycleResult.Recycled.Select(m => m.FilePath));
+            var unprocessed = Math.Max(
+                0,
+                selected.Count - recycleResult.Recycled.Count - recycleResult.CannotRecycle.Count - recycleResult.Failed.Count);
+            var leftInPlace = recycleResult.CannotRecycle.Count + unprocessed;
+            var movedToUnused = 0;
+            var permanentlyDeleted = 0;
+            var permanentDeleteDeclined = false;
+
+            if (recycleResult.CannotRecycle.Count > 0 && !recycleResult.Cancelled && !ct.IsCancellationRequested)
+            {
+                var choice = _dialogs.AskUnrecyclableModsAction(recycleResult.CannotRecycle);
+                var mods = recycleResult.CannotRecycle.Select(r => r.Mod).ToList();
+                switch (choice)
+                {
+                    case UnrecyclableModsAction.MoveToUnusedMods:
+                        StatusMessage = "Moving unrecyclable mods to unusedMods...";
+                        var moveResult = await Task.Run(
+                            () => ModCleanupService.MoveToUnusedMods(modSet, mods, ct),
+                            CancellationToken.None);
+                        movedToUnused = moveResult.Succeeded;
+                        unusedFolderToOpen = moveResult.UnusedModsFolder;
+                        foreach (var item in moveResult.Items)
+                        {
+                            if (item.Success)
+                                removedPaths.Add(item.Mod.FilePath);
+                            else
+                                failedItems.Add(item);
+                        }
+                        leftInPlace = Math.Max(0, mods.Count - moveResult.Items.Count);
+                        break;
+
+                    case UnrecyclableModsAction.DeletePermanently:
+                        var deleteBytes = mods.Sum(m => Math.Max(0, m.FileSizeBytes));
+                        var confirmed = _dialogs.ConfirmWithTone(
+                            "Permanently delete mods",
+                            $"Permanently delete {mods.Count} mod file(s) ({CardItemViewModel.FormatSize(deleteBytes)})?\n\n" +
+                            "This CANNOT be undone and the files will NOT be sent to the Recycle Bin.\n\n" +
+                            FormatModSelectionPreview(mods),
+                            ConfirmationTone.StrongWarning);
+                        if (confirmed)
+                        {
+                            StatusMessage = "Permanently deleting mods...";
+                            var deleteResult = await Task.Run(
+                                () => ModCleanupService.DeleteMods(modSet, mods, _permanentRemover, ct),
+                                CancellationToken.None);
+                            permanentlyDeleted = deleteResult.Succeeded;
+                            foreach (var item in deleteResult.Items)
+                            {
+                                if (item.Success)
+                                    removedPaths.Add(item.Mod.FilePath);
+                                else
+                                    failedItems.Add(item);
+                            }
+                            leftInPlace = Math.Max(0, mods.Count - deleteResult.Items.Count);
+                        }
+                        else
+                        {
+                            permanentDeleteDeclined = true;
+                            leftInPlace = mods.Count;
+                        }
+                        break;
+
+                    default:
+                        leftInPlace = mods.Count;
+                        break;
+                }
+            }
+            else if (recycleResult.CannotRecycle.Count == 0)
+            {
+                leftInPlace = 0;
+            }
+
+            foreach (var failure in failedItems)
+                _cleanupErrors.Add((Path.GetFileName(failure.Mod.FilePath), failure.Error ?? "Unknown error"));
+
+            if (removedPaths.Count > 0)
+            {
+                _modSet = ModScanner.RemoveMods(modSet, removedPaths);
+                OnPropertyChanged(nameof(HasModsLoaded));
+                var analysisToken = ct.IsCancellationRequested ? CancellationToken.None : ct;
+                await AnalyzeCoreAsync(analysisToken);
+            }
+            RefreshDiagnostics();
+
+            var summary = new StringBuilder();
+            summary.AppendLine($"Recycled to Recycle Bin: {recycleResult.Recycled.Count}");
+            summary.AppendLine($"Moved to unusedMods: {movedToUnused}");
+            summary.AppendLine($"Permanently deleted: {permanentlyDeleted}");
+            summary.AppendLine($"Left in place: {leftInPlace}");
+            summary.AppendLine($"Failed: {failedItems.Count}");
+            if (recycleResult.Cancelled)
+                summary.AppendLine("The operation was cancelled before all selected files were processed.");
+            if (permanentDeleteDeclined)
+                summary.AppendLine("Permanent deletion was declined; the unrecyclable files were left in place.");
+            if (!string.IsNullOrWhiteSpace(unusedFolderToOpen))
+                summary.AppendLine($"unusedMods folder: {unusedFolderToOpen}");
+            if (failedItems.Count > 0)
+            {
+                summary.AppendLine();
+                summary.AppendLine("Failures:");
+                foreach (var failure in failedItems)
+                    summary.AppendLine($"- {failure.Mod.DisplayName} ({failure.Mod.RelativePath}): {failure.Error ?? "Unknown error"}");
+            }
+            if (leftInPlace > 0)
+            {
+                summary.AppendLine();
+                summary.AppendLine("Files left in place:");
+                foreach (var rejection in recycleResult.CannotRecycle)
+                    summary.AppendLine($"- {rejection.Mod.DisplayName} ({rejection.Mod.RelativePath}): {rejection.Reason ?? "Cannot recycle"}");
+            }
+
+            summaryHeading = recycleResult.Cancelled &&
+                             recycleResult.Recycled.Count == 0 &&
+                             recycleResult.CannotRecycle.Count == 0 &&
+                             recycleResult.Failed.Count == 0
+                ? "Recycle Bin operation cancelled"
+                : "Recycle Bin cleanup complete";
+            summaryText = summary.ToString().TrimEnd();
+            StatusMessage =
+                $"Recycled {recycleResult.Recycled.Count} mod(s); moved to unusedMods {movedToUnused}; permanently deleted {permanentlyDeleted}; left {leftInPlace}; failed {failedItems.Count}.";
         }
         catch (OperationCanceledException)
         {
@@ -757,6 +889,27 @@ public sealed partial class MainViewModel : ObservableObject
         {
             EndOperation();
         }
+
+        if (summaryText != null)
+            _dialogs.ShowLongText("Recycle Bin cleanup", summaryHeading ?? "Recycle Bin cleanup", summaryText);
+        if (!string.IsNullOrWhiteSpace(unusedFolderToOpen))
+            OpenUnusedFolder(unusedFolderToOpen);
+    }
+
+    private void OpenUnusedFolder(string folder)
+    {
+        if (_explorer.OpenFolder(folder, out var error))
+        {
+            StatusMessage += " Opened unusedMods in Explorer.";
+            return;
+        }
+
+        AppLog.Error("Could not open unusedMods folder", new IOException(error ?? "Unknown error"));
+        _dialogs.ShowLongText(
+            "Open in Explorer",
+            "Could not open the unusedMods folder.",
+            error ?? "Unknown error.",
+            isError: true);
     }
 
     private async Task CompleteCleanupAsync(
