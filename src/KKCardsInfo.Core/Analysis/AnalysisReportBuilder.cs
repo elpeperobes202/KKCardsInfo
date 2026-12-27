@@ -20,13 +20,16 @@ public static class AnalysisReportBuilder
         IReadOnlyList<CardInfo> cards,
         ModSet? mods,
         IProgress<AnalysisProgress>? progress = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        AnalysisOptions? options = null)
     {
+        options ??= AnalysisOptions.Default;
+        var runHeuristic = mods != null && options.EnableHeuristicScan;
         var lookup = mods?.BuildLookup();
         var migrations = lookup != null ? BuildMigrationMap(lookup) : new Dictionary<string, List<MigrationEdge>>(StringComparer.OrdinalIgnoreCase);
         var usedModGuids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var builds = new List<CardBuild>(cards.Count);
-        var totalSteps = cards.Count * (mods != null ? 2 : 1);
+        var totalSteps = cards.Count * (runHeuristic ? 2 : 1);
         var processedSteps = 0;
 
         foreach (var card in cards)
@@ -46,7 +49,7 @@ public static class AnalysisReportBuilder
         }
 
         var diagnostics = new List<AnalysisDiagnostic>();
-        if (mods != null && lookup != null && builds.Count > 0 && lookup.AllByGuid.Count > 0)
+        if (runHeuristic && lookup != null && builds.Count > 0 && lookup.AllByGuid.Count > 0)
         {
             var scanner = new GuidPatternScanner(lookup.AllByGuid.Values.Select(m => m.Guid));
             var scanWork = builds.ToDictionary(
@@ -56,7 +59,10 @@ public static class AnalysisReportBuilder
             var totalScanWork = scanWork.Values.Sum();
             var completedScanWork = 0L;
             var diagnosticsLock = new object();
-            var maxParallelism = Math.Min(8, Math.Max(1, Environment.ProcessorCount));
+            var maxParallelism = options.MaxDegreeOfParallelism > 0
+                ? Math.Min(options.MaxDegreeOfParallelism, 32)
+                : Math.Min(8, Math.Max(1, Environment.ProcessorCount));
+            var scanChunkBytes = Math.Max(4096, options.ScanChunkBytes);
 
             void ScanBuild(CardBuild build)
             {
@@ -69,7 +75,7 @@ public static class AnalysisReportBuilder
                 {
                     using var stream = new FileStream(build.Card.FilePath, FileMode.Open, FileAccess.Read, FileShare.Read, 128 * 1024, FileOptions.SequentialScan);
                     var end = Math.Min(build.Card.FileSizeBytes, stream.Length);
-                    var counts = scanner.Scan(stream, Math.Min(build.Card.PayloadOffset, end), end, cancellationToken);
+                    var counts = scanner.Scan(stream, Math.Min(build.Card.PayloadOffset, end), end, cancellationToken, scanChunkBytes);
                     foreach (var pair in counts)
                     {
                         if (structural.Contains(pair.Key))

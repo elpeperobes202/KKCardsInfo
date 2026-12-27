@@ -101,3 +101,11 @@ public sealed class AnalysisReport
 }
 
 public sealed record AnalysisProgress(int Processed, int Total, string Stage, long CompletedWork = 0, long TotalWork = 0);
+
+public sealed record AnalysisOptions(
+    int MaxDegreeOfParallelism = 0,
+    int ScanChunkBytes = 256 * 1024,
+    bool EnableHeuristicScan = true)
+{
+    public static AnalysisOptions Default { get; } = new();
+}

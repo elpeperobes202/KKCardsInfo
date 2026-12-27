@@ -103,6 +103,35 @@ public class CharacterCardTests
     }
 
     [Fact]
+    public void Streams_large_non_uar_plugin_data_while_keeping_uar_references()
+    {
+        var bigBlob = new byte[2 * 1024 * 1024];
+        for (var i = 0; i < bigBlob.Length; i++)
+            bigBlob[i] = (byte)(i % 251);
+        var ext = Synthetic.ExtBlob(
+            ("com.example.big", Synthetic.PluginData(7, ("Blob", bigBlob))),
+            (Synthetic.UarId, Synthetic.CharacterUarPluginData(
+                Synthetic.ResolveBlob("com.example.small", name: "Small Mod"))));
+        var bytes = Synthetic.BuildCharacterCard(name: "Big Ext", extBlob: ext);
+        var path = Synthetic.WriteTempFile(bytes);
+        try
+        {
+            var outcome = CardReader.ReadFile(path);
+            Assert.True(outcome.Success, string.Join("; ", outcome.Errors));
+            var card = outcome.Card!;
+            Assert.Equal("Small Mod", Assert.Single(card.References).StoredName);
+            var other = Assert.Single(card.OtherPlugins);
+            Assert.Equal("com.example.big", other.Id);
+            Assert.Equal(7, other.Version);
+            Assert.Empty(card.Warnings);
+        }
+        finally
+        {
+            Synthetic.CleanupTempFile(path);
+        }
+    }
+
+    [Fact]
     public void Reads_legacy_trailing_kkex_when_no_kkex_block_exists()
     {
         var ext = Synthetic.ExtBlob((Synthetic.UarId, Synthetic.CharacterUarPluginData(

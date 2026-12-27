@@ -9,6 +9,7 @@ using CommunityToolkit.Mvvm.Input;
 using KKCardsInfo.Core.Analysis;
 using KKCardsInfo.Core.Cards;
 using KKCardsInfo.Core.Common;
+using KKCardsInfo.Core.Configuration;
 using KKCardsInfo.Core.Mods;
 using KKCardsInfo.Wpf.Services;
 
@@ -17,6 +18,7 @@ namespace KKCardsInfo.Wpf.ViewModels;
 public sealed partial class MainViewModel : ObservableObject
 {
     private readonly IDialogService _dialogs;
+    private readonly SettingsManager _settings;
     private readonly RecycleBinFileRemover _fileRemover = new();
     private readonly ObservableCollection<CardItemViewModel> _cards = new();
     private readonly List<(string Path, string Message)> _cardErrors = new();
@@ -145,15 +147,16 @@ public sealed partial class MainViewModel : ObservableObject
 
     public bool CanCleanupUnused =>
         !IsBusy &&
-        _cards.Count > 0 &&
+        _cards.Any(c => c.Card != null) &&
         _report != null &&
         _selectedUnusedMods.Count > 0 &&
         _selectedUnusedMods.All(m => _report.UnusedMods.Any(u =>
             string.Equals(u.FilePath, m.FilePath, StringComparison.OrdinalIgnoreCase)));
 
-    public MainViewModel(IDialogService dialogs)
+    public MainViewModel(IDialogService dialogs, SettingsManager settings)
     {
         _dialogs = dialogs;
+        _settings = settings;
         CardsView = CollectionViewSource.GetDefaultView(_cards);
         CardsView.Filter = FilterCard;
         ApplyReport(AnalysisReportBuilder.Build(Array.Empty<CardInfo>(), null));
@@ -161,7 +164,19 @@ public sealed partial class MainViewModel : ObservableObject
 
     partial void OnSelectedCardChanged(CardItemViewModel? value) => UpdateSelectedCardDetails();
 
-    partial void OnSelectedDiagnosticChanged(DiagnosticRow? value) => OnPropertyChanged(nameof(HasSelectedDiagnostic));
+    partial void OnSelectedDiagnosticChanged(DiagnosticRow? value)
+    {
+        OnPropertyChanged(nameof(HasSelectedDiagnostic));
+        if (value?.CardPath is not { Length: > 0 } path)
+            return;
+        var card = _cards.FirstOrDefault(c =>
+            string.Equals(c.FilePath, path, StringComparison.OrdinalIgnoreCase));
+        if (card == null)
+            return;
+        if (!string.IsNullOrWhiteSpace(SearchText) && !card.Matches(SearchText))
+            SearchText = string.Empty;
+        SelectedCard = card;
+    }
 
     partial void OnShowThumbnailsChanged(bool value)
     {
@@ -211,6 +226,36 @@ public sealed partial class MainViewModel : ObservableObject
         OnPropertyChanged(nameof(CanCleanupUnused));
         MoveSelectedUnusedCommand.NotifyCanExecuteChanged();
         DeleteSelectedUnusedCommand.NotifyCanExecuteChanged();
+    }
+
+    [RelayCommand]
+    private void OpenSettings()
+    {
+        if (IsBusy)
+            return;
+
+        var updated = _dialogs.ShowSettings(
+            _settings.Current,
+            _settings.Paths.SettingsPath,
+            _settings.Paths.LogPath,
+            _settings.Paths.UsingFallback);
+        if (updated == null)
+            return;
+
+        if (!_settings.TrySave(updated, out var error))
+        {
+            AppLog.Error("Could not save settings", new IOException(error ?? "Unknown error"));
+            _dialogs.ShowLongText(
+                "Settings",
+                "Could not save settings.json.",
+                error ?? "Unknown error",
+                isError: true);
+            return;
+        }
+
+        AppLog.Configure(_settings.Current.EnableLogging, _settings.Paths.LogPath);
+        var mode = _settings.Current.HighPerformanceMode ? "High performance" : "Default";
+        StatusMessage = $"Settings saved ({mode} mode). Performance changes apply to the next load or analysis.";
     }
 
     [RelayCommand]
@@ -443,7 +488,8 @@ public sealed partial class MainViewModel : ObservableObject
                 ReportProgress(p.Processed, p.Total, "Scanning mods", remaining);
             });
 
-            var scanned = await Task.Run(() => ModScanner.ScanFolder(folder, ct, progress), ct);
+            var effective = _settings.Effective;
+            var scanned = await Task.Run(() => ModScanner.ScanFolder(folder, ct, progress, effective.ModScanWorkers), ct);
             ct.ThrowIfCancellationRequested();
 
             IReadOnlyList<SkippedMod> skipped = Array.Empty<SkippedMod>();
@@ -512,7 +558,7 @@ public sealed partial class MainViewModel : ObservableObject
 
         _modSet = null;
         OnPropertyChanged(nameof(HasModsLoaded));
-        ApplyReport(AnalysisReportBuilder.Build(_cards.Select(c => c.Card).ToList(), null));
+        ApplyReport(AnalysisReportBuilder.Build(_cards.Where(c => c.Card != null).Select(c => c.Card!).ToList(), null));
         StatusMessage = "Mods cleared. References are no longer checked.";
     }
 
@@ -713,7 +759,11 @@ public sealed partial class MainViewModel : ObservableObject
 
     private async Task<(int Added, int Failed)> AddCardPathsCoreAsync(IEnumerable<string> rawPaths, CancellationToken ct)
     {
-        var seen = new HashSet<string>(_cards.Select(c => c.Card.FilePath), StringComparer.OrdinalIgnoreCase);
+        var effective = _settings.Effective;
+        var seen = new HashSet<string>(
+            _cards.Where(c => c.Card != null).Select(c => c.Card!.FilePath),
+            StringComparer.OrdinalIgnoreCase);
+        var batchSeen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var paths = new List<string>();
         foreach (var raw in rawPaths)
         {
@@ -728,7 +778,7 @@ public sealed partial class MainViewModel : ObservableObject
             {
                 continue;
             }
-            if (seen.Add(fullPath))
+            if (seen.Add(fullPath) && batchSeen.Add(fullPath))
                 paths.Add(fullPath);
         }
 
@@ -756,10 +806,11 @@ public sealed partial class MainViewModel : ObservableObject
             planned.Add((path, size));
             totalBytes += size;
         }
+        var sizeByPath = planned.ToDictionary(p => p.Path, p => p.Size, StringComparer.OrdinalIgnoreCase);
 
         var eta = new EtaEstimator();
         eta.Reset(Math.Max(1, totalBytes), _operationStopwatch.Elapsed.TotalSeconds);
-        var maxParallelism = Math.Min(8, Math.Max(1, Environment.ProcessorCount));
+        var maxParallelism = Math.Max(1, effective.CardWorkers);
         var progress = new Progress<(int Completed, long Bytes)>(update =>
         {
             if (!IsBusy)
@@ -781,7 +832,7 @@ public sealed partial class MainViewModel : ObservableObject
                 new ParallelOptions { MaxDegreeOfParallelism = maxParallelism, CancellationToken = ct },
                 i =>
                 {
-                    var outcome = CardReader.ReadFile(planned[i].Path, ct);
+                    var outcome = CardReader.ReadFile(planned[i].Path, ct, effective.ScanBufferBytes);
                     outcomes[i] = outcome;
                     var done = Interlocked.Increment(ref completed);
                     var bytes = Interlocked.Add(ref completedBytes, planned[i].Size);
@@ -791,9 +842,11 @@ public sealed partial class MainViewModel : ObservableObject
 
         ct.ThrowIfCancellationRequested();
         var addedCards = new List<CardItemViewModel>();
+        var failedCards = new List<CardItemViewModel>();
         var failures = 0;
         foreach (var outcome in outcomes)
         {
+            RemoveCardsByPath(outcome.FilePath);
             if (outcome.Success && outcome.Card != null)
             {
                 _cardErrors.RemoveAll(e => string.Equals(e.Path, outcome.FilePath, StringComparison.OrdinalIgnoreCase));
@@ -808,13 +861,19 @@ public sealed partial class MainViewModel : ObservableObject
                 var message = outcome.Errors.Count == 0 ? "Could not read card." : string.Join(" ", outcome.Errors);
                 _cardErrors.RemoveAll(e => string.Equals(e.Path, outcome.FilePath, StringComparison.OrdinalIgnoreCase));
                 _cardErrors.Add((outcome.FilePath, message));
+                var failedVm = CardItemViewModel.Failed(
+                    outcome.FilePath,
+                    message,
+                    sizeByPath.TryGetValue(outcome.FilePath, out var size) ? size : 0);
+                _cards.Add(failedVm);
+                failedCards.Add(failedVm);
             }
         }
 
-        if (addedCards.Count > 0)
+        if (addedCards.Count > 0 || failedCards.Count > 0)
         {
             OnCardsChanged();
-            SelectedCard ??= addedCards[0];
+            SelectedCard ??= addedCards.FirstOrDefault() ?? failedCards.FirstOrDefault();
         }
 
         StatusMessage = failures == 0
@@ -823,16 +882,27 @@ public sealed partial class MainViewModel : ObservableObject
         return (addedCards.Count, failures);
     }
 
+    private void RemoveCardsByPath(string path)
+    {
+        for (var i = _cards.Count - 1; i >= 0; i--)
+        {
+            if (string.Equals(_cards[i].FilePath, path, StringComparison.OrdinalIgnoreCase))
+                _cards.RemoveAt(i);
+        }
+    }
+
     private static string BuildAddStatus(int added, int failed) => failed == 0
         ? $"Added {added} card(s)."
         : $"Added {added} card(s); {failed} failed to read — see Diagnostics.";
 
     private async Task AnalyzeCoreAsync(CancellationToken ct)
     {
-        var cards = _cards.Select(c => c.Card).ToList();
+        var effective = _settings.Effective;
+        var cards = _cards.Where(c => c.Card != null).Select(c => c.Card!).ToList();
         var mods = _modSet;
+        var runHeuristic = mods != null && effective.EnableHeuristicScan;
         IsProgressIndeterminate = false;
-        ProgressMaximum = Math.Max(1, cards.Count * (mods != null ? 2 : 1));
+        ProgressMaximum = Math.Max(1, cards.Count * (runHeuristic ? 2 : 1));
         ProgressValue = 0;
         StatusMessage = "Analyzing cards...";
 
@@ -851,7 +921,7 @@ public sealed partial class MainViewModel : ObservableObject
 
             var now = _operationStopwatch.Elapsed.TotalSeconds;
             TimeSpan? eta;
-            if (mods != null && p.Processed > cards.Count)
+            if (runHeuristic && p.Processed > cards.Count)
             {
                 if (!scanStarted)
                 {
@@ -864,7 +934,7 @@ public sealed partial class MainViewModel : ObservableObject
             else
             {
                 eta = structuralEta.Update(p.Processed, now);
-                if (mods != null && p.Processed >= cards.Count && !scanStarted)
+                if (runHeuristic && p.Processed >= cards.Count && !scanStarted)
                 {
                     scanEta.Reset(scanTotal, now);
                     scanStarted = true;
@@ -873,7 +943,11 @@ public sealed partial class MainViewModel : ObservableObject
 
             ReportProgress(p.Processed, p.Total, p.Stage, eta);
         });
-        var report = await Task.Run(() => AnalysisReportBuilder.Build(cards, mods, progress, ct), ct);
+        var options = new AnalysisOptions(
+            effective.AnalysisWorkers,
+            effective.ScanBufferBytes,
+            effective.EnableHeuristicScan);
+        var report = await Task.Run(() => AnalysisReportBuilder.Build(cards, mods, progress, ct, options), ct);
         ct.ThrowIfCancellationRequested();
         ApplyReport(report);
     }
@@ -891,6 +965,12 @@ public sealed partial class MainViewModel : ObservableObject
 
         foreach (var cardVm in _cards)
         {
+            if (cardVm.Card == null)
+            {
+                cardVm.AnalysisStatus = "Failed to load";
+                continue;
+            }
+
             cardVm.AnalysisStatus = report != null && _analysisByPath.TryGetValue(cardVm.Card.FilePath, out var analysis)
                 ? BuildListStatus(analysis)
                 : "Not analyzed";
@@ -944,7 +1024,7 @@ public sealed partial class MainViewModel : ObservableObject
     {
         var rows = new List<DiagnosticRow>();
         foreach (var (path, message) in _cardErrors)
-            rows.Add(new DiagnosticRow("Error", "Cards", Path.GetFileName(path), message));
+            rows.Add(new DiagnosticRow("Error", "Cards", Path.GetFileName(path), message, path));
 
         foreach (var (file, message) in _cleanupErrors)
             rows.Add(new DiagnosticRow("Error", "Cleanup", file, message));
@@ -972,13 +1052,15 @@ public sealed partial class MainViewModel : ObservableObject
         if (_report != null)
         {
             foreach (var diagnostic in _report.Diagnostics)
-                rows.Add(new DiagnosticRow("Warning", "Analysis", Path.GetFileName(diagnostic.FilePath), diagnostic.Message));
+                rows.Add(new DiagnosticRow("Warning", "Analysis", Path.GetFileName(diagnostic.FilePath), diagnostic.Message, diagnostic.FilePath));
         }
 
         foreach (var cardVm in _cards)
         {
+            if (cardVm.Card == null)
+                continue;
             foreach (var warning in cardVm.Card.Warnings)
-                rows.Add(new DiagnosticRow("Warning", "Cards", cardVm.FileName, warning));
+                rows.Add(new DiagnosticRow("Warning", "Cards", cardVm.FileName, warning, cardVm.FilePath));
         }
 
         SelectedDiagnostic = null;
@@ -1034,7 +1116,7 @@ public sealed partial class MainViewModel : ObservableObject
     private void UpdateEmptyTexts(AnalysisReport? report)
     {
         var modsLoaded = _modSet != null;
-        var noCards = _cards.Count == 0;
+        var noCards = !_cards.Any(c => c.Card != null);
         var incomplete = "Analysis did not finish. Add/remove a card or reload the mods folder to analyze again.";
 
         if (!modsLoaded)
@@ -1052,9 +1134,11 @@ public sealed partial class MainViewModel : ObservableObject
         else
         {
             EmptyMissingText = noCards ? "Add cards to check for missing mods." : "No missing mods.";
-            EmptyPossibleText = noCards
-                ? "Add cards to scan for possible raw GUID matches."
-                : "No additional raw GUID matches were found in the cards.";
+            EmptyPossibleText = !_settings.Effective.EnableHeuristicScan
+                ? "Raw-GUID heuristic scan is disabled in Settings."
+                : noCards
+                    ? "Add cards to scan for possible raw GUID matches."
+                    : "No additional raw GUID matches were found in the cards.";
             if (UnusedMods.Count > 0)
                 EmptyUnusedText = string.Empty;
             else if (_modSet != null && _modSet.Mods.All(m => !m.IsActive))
@@ -1072,7 +1156,11 @@ public sealed partial class MainViewModel : ObservableObject
 
     private void UpdateSummary()
     {
-        var cardPart = _cards.Count == 1 ? "1 card" : $"{_cards.Count} cards";
+        var loadedCount = _cards.Count(c => c.Card != null);
+        var failedCount = _cards.Count - loadedCount;
+        var cardPart = loadedCount == 1 ? "1 card" : $"{loadedCount} cards";
+        if (failedCount > 0)
+            cardPart += $" · {failedCount} failed";
         string modPart;
         if (_modSet == null)
         {
@@ -1141,7 +1229,22 @@ public sealed partial class MainViewModel : ObservableObject
             return;
         }
 
-        var warnings = cardVm.Card.Warnings;
+        if (cardVm.IsFailed)
+        {
+            var error = string.IsNullOrWhiteSpace(cardVm.ErrorMessage) ? "Could not read card." : cardVm.ErrorMessage!;
+            SelectedWarnings = new[] { error };
+            SelectedWarningsHeader = "Load error";
+            OnPropertyChanged(nameof(HasSelectedWarnings));
+            OnPropertyChanged(nameof(ShowSelectedWarnings));
+            SelectedReferences = Array.Empty<ReferenceRow>();
+            ReferencesTabHeader = "References";
+            SelectedStatusSummary = $"Failed to load: {error}";
+            EmptyReferencesText = "This file could not be read; see the load error and Diagnostics.";
+            OnPropertyChanged(nameof(HasSelectedReferences));
+            return;
+        }
+
+        var warnings = cardVm.Card!.Warnings;
         SelectedWarnings = warnings.Count == 0 ? Array.Empty<string>() : warnings;
         SelectedWarningsHeader = $"Format warnings ({warnings.Count})";
         OnPropertyChanged(nameof(HasSelectedWarnings));

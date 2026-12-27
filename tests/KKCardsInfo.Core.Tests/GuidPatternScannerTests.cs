@@ -31,7 +31,7 @@ public class GuidPatternScannerTests
         foreach (var pair in denseCounts)
             Assert.Equal(pair.Value, sparseCounts[pair.Key]);
 
-        Assert.Equal(3, denseCounts["com.example.alpha"]);
+        Assert.Equal(2, denseCounts["com.example.alpha"]);
         Assert.Equal(1, denseCounts["com.example.beta"]);
         Assert.Equal(1, denseCounts["com.example.alpha.extra"]);
         Assert.Equal("COM.EXAMPLE.BETA", dense.GetOriginalGuid("com.example.beta"));
@@ -58,6 +58,20 @@ public class GuidPatternScannerTests
 
         var empty = scanner.Scan(stream, 0, 0);
         Assert.Empty(empty);
+    }
+
+    [Fact]
+    public void Rejects_matches_inside_longer_tokens_but_accepts_delimited_matches()
+    {
+        var scanner = new GuidPatternScanner(new[] { "RandomPlay", "com.example.mod" });
+        var data = Encoding.UTF8.GetBytes(
+            "RandomPlay5 RandomPlay2x xRandomPlay RandomPlay [RandomPlay] com.example.mod.extra com.example.mod/id");
+        using var stream = new MemoryStream(data);
+
+        var counts = scanner.Scan(stream, 0, data.Length, chunkSize: 7);
+
+        Assert.Equal(2, counts["RandomPlay"]);
+        Assert.Equal(1, counts["com.example.mod"]);
     }
 
     [Fact]

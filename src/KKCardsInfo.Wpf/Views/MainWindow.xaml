@@ -90,8 +90,13 @@
                     Style="{StaticResource DangerButton}"
                     Command="{Binding CancelCommand}"
                     IsEnabled="{Binding IsBusy}"
-                    Margin="0,0,16,6"
+                    Margin="0,0,8,6"
                     ToolTip="Cancel the current operation"/>
+            <Button Content="Settings..."
+                    Command="{Binding OpenSettingsCommand}"
+                    IsEnabled="{Binding IsNotBusy}"
+                    Margin="0,0,16,6"
+                    ToolTip="Performance mode, worker counts, scan buffer, heuristic scan, and logging"/>
 
             <StackPanel Orientation="Horizontal" Margin="0,0,14,6" VerticalAlignment="Center">
                 <TextBlock Text="Search"
@@ -152,10 +157,12 @@
                                    VerticalAlignment="Center"/>
                     </Grid>
                     <Grid Grid.Row="1">
-                        <ListBox ItemsSource="{Binding CardsView}"
+                        <ListBox x:Name="CardsListBox"
+                                 ItemsSource="{Binding CardsView}"
                                  SelectedItem="{Binding SelectedCard, Mode=TwoWay}"
                                  Style="{StaticResource CardListBox}"
-                                 ItemContainerStyle="{StaticResource CardListItem}">
+                                 ItemContainerStyle="{StaticResource CardListItem}"
+                                 SelectionChanged="CardsListBox_SelectionChanged">
                             <ListBox.ItemTemplate>
                                 <DataTemplate>
                                     <Grid>

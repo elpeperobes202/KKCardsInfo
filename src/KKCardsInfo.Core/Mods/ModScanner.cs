@@ -11,10 +11,10 @@ public static class ModScanner
 {
     private const int MaxManifestBytes = 4 * 1024 * 1024;
 
-    public static ModSet ScanFolder(string folder, CancellationToken cancellationToken = default, IProgress<ModScanProgress>? progress = null) =>
-        ScanFolders(new[] { folder }, cancellationToken, progress);
+    public static ModSet ScanFolder(string folder, CancellationToken cancellationToken = default, IProgress<ModScanProgress>? progress = null, int maxDegreeOfParallelism = 1) =>
+        ScanFolders(new[] { folder }, cancellationToken, progress, maxDegreeOfParallelism);
 
-    public static ModSet ScanFolders(IEnumerable<string> folders, CancellationToken cancellationToken = default, IProgress<ModScanProgress>? progress = null)
+    public static ModSet ScanFolders(IEnumerable<string> folders, CancellationToken cancellationToken = default, IProgress<ModScanProgress>? progress = null, int maxDegreeOfParallelism = 1)
     {
         var diagnostics = new List<ModDiagnostic>();
         var roots = new List<string>();
@@ -90,30 +90,57 @@ public static class ModScanner
 
         candidateFiles.Sort((a, b) => string.Compare(a.Path, b.Path, StringComparison.OrdinalIgnoreCase));
         var mods = new List<ModInfo>();
-        var processed = 0;
+        var workerCount = Math.Min(Math.Max(1, maxDegreeOfParallelism), Math.Max(1, candidateFiles.Count));
 
-        foreach (var candidate in candidateFiles)
+        if (workerCount <= 1)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            processed++;
-            progress?.Report(new ModScanProgress(processed, candidateFiles.Count, candidate.Path));
-
-            var mod = TryReadMod(candidate.Root, candidate.Path, candidate.Disabled, diagnostics);
-            if (mod == null)
-                continue;
-
-            mods.Add(mod);
-            if (mod.IsDisabled)
+            var processed = 0;
+            foreach (var candidate in candidateFiles)
             {
-                diagnostics.Add(new ModDiagnostic
+                cancellationToken.ThrowIfCancellationRequested();
+                processed++;
+                var mod = TryReadMod(candidate.Root, candidate.Path, candidate.Disabled, diagnostics);
+                if (mod != null)
                 {
-                    FilePath = mod.FilePath,
-                    RelativePath = mod.RelativePath,
-                    Kind = ModDiagnosticKind.Disabled,
-                    Severity = ModDiagnosticSeverity.Info,
-                    Message = "Disabled mod file; the game will not load it.",
-                    ModGuid = mod.Guid
+                    mods.Add(mod);
+                    AddDisabledDiagnostic(mod, diagnostics);
+                }
+                progress?.Report(new ModScanProgress(processed, candidateFiles.Count, candidate.Path));
+            }
+        }
+        else
+        {
+            var results = new ModInfo?[candidateFiles.Count];
+            var resultDiagnostics = new List<ModDiagnostic>?[candidateFiles.Count];
+            var completed = 0;
+            Parallel.For(
+                0,
+                candidateFiles.Count,
+                new ParallelOptions
+                {
+                    MaxDegreeOfParallelism = workerCount,
+                    CancellationToken = cancellationToken
+                },
+                index =>
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var candidate = candidateFiles[index];
+                    var localDiagnostics = new List<ModDiagnostic>();
+                    var mod = TryReadMod(candidate.Root, candidate.Path, candidate.Disabled, localDiagnostics);
+                    if (mod != null)
+                        AddDisabledDiagnostic(mod, localDiagnostics);
+                    results[index] = mod;
+                    resultDiagnostics[index] = localDiagnostics;
+                    var done = Interlocked.Increment(ref completed);
+                    progress?.Report(new ModScanProgress(done, candidateFiles.Count, candidate.Path));
                 });
+
+            for (var i = 0; i < candidateFiles.Count; i++)
+            {
+                if (results[i] != null)
+                    mods.Add(results[i]!);
+                if (resultDiagnostics[i] != null)
+                    diagnostics.AddRange(resultDiagnostics[i]!);
             }
         }
 
@@ -267,6 +294,21 @@ public static class ModScanner
 
         disabled = false;
         return false;
+    }
+
+    private static void AddDisabledDiagnostic(ModInfo mod, List<ModDiagnostic> diagnostics)
+    {
+        if (!mod.IsDisabled)
+            return;
+        diagnostics.Add(new ModDiagnostic
+        {
+            FilePath = mod.FilePath,
+            RelativePath = mod.RelativePath,
+            Kind = ModDiagnosticKind.Disabled,
+            Severity = ModDiagnosticSeverity.Info,
+            Message = "Disabled mod file; the game will not load it.",
+            ModGuid = mod.Guid
+        });
     }
 
     private static ModInfo? TryReadMod(string root, string path, bool disabled, List<ModDiagnostic> diagnostics)

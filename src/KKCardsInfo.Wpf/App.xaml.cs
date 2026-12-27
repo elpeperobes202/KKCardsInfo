@@ -1,5 +1,7 @@
 using System.Windows;
 using System.Windows.Threading;
+using KKCardsInfo.Wpf.Services;
+using KKCardsInfo.Wpf.Views;
 
 namespace KKCardsInfo.Wpf;
 
@@ -13,11 +15,17 @@ public partial class App : Application
         AppDomain.CurrentDomain.UnhandledException += OnDomainUnhandledException;
         TaskScheduler.UnobservedTaskException += OnUnobservedTaskException;
         base.OnStartup(e);
+
+        var settings = SettingsManager.Load();
+        AppLog.Configure(settings.Current.EnableLogging, settings.Paths.LogPath);
+        var window = new MainWindow(settings);
+        MainWindow = window;
+        window.Show();
     }
 
     private void OnDispatcherUnhandledException(object sender, DispatcherUnhandledExceptionEventArgs e)
     {
-        Services.AppLog.Error("Unhandled UI exception", e.Exception);
+        AppLog.Error("Unhandled UI exception", e.Exception);
         e.Handled = true;
         if (_showingFatalDialog)
             return;
@@ -25,8 +33,11 @@ public partial class App : Application
         _showingFatalDialog = true;
         try
         {
+            var logNote = AppLog.Enabled
+                ? $"Details were written to:\n{AppLog.LogFilePath}"
+                : "Exception logging is disabled. Enable it in Settings to save details.";
             MessageBox.Show(
-                $"An unexpected error occurred.\n\n{e.Exception.Message}\n\nDetails were written to:\n{Services.AppLog.LogDirectory}",
+                $"An unexpected error occurred.\n\n{e.Exception.Message}\n\n{logNote}",
                 "KKCardsInfo",
                 MessageBoxButton.OK,
                 MessageBoxImage.Error);
@@ -40,14 +51,14 @@ public partial class App : Application
     private static void OnDomainUnhandledException(object sender, UnhandledExceptionEventArgs e)
     {
         if (e.ExceptionObject is Exception exception)
-            Services.AppLog.Error("Unhandled application exception", exception);
+            AppLog.Error("Unhandled application exception", exception);
         else
-            Services.AppLog.Write("Unhandled application exception", new InvalidOperationException(e.ExceptionObject?.ToString() ?? "Unknown error"));
+            AppLog.Error("Unhandled application exception", new InvalidOperationException(e.ExceptionObject?.ToString() ?? "Unknown error"));
     }
 
     private static void OnUnobservedTaskException(object? sender, UnobservedTaskExceptionEventArgs e)
     {
-        Services.AppLog.Error("Unobserved task exception", e.Exception);
+        AppLog.Error("Unobserved task exception", e.Exception);
         e.SetObserved();
     }
 }

@@ -437,6 +437,44 @@ public class ModScannerTests
         }
     }
 
+    [Fact]
+    public void Parallel_scan_matches_sequential_scan_results_deterministically()
+    {
+        var baseDir = Synthetic.CreateTempFolder();
+        try
+        {
+            var root = Path.Combine(baseDir, "mods");
+            for (var i = 0; i < 10; i++)
+            {
+                WriteMod(Path.Combine(root, "a", $"mod{i:00}.zipmod"), Manifest($"com.example.parallel{i}", name: $"Mod {i}", version: "1.0"));
+            }
+            WriteMod(Path.Combine(root, "dup1.zipmod"), Manifest("com.example.dup", name: "Dup Old", version: "1.0"));
+            WriteMod(Path.Combine(root, "dup2.zipmod"), Manifest("com.example.dup", name: "Dup New", version: "2.0"));
+            WriteMod(Path.Combine(root, "disabled.zi_mod"), Manifest("com.example.disabled", version: "1.0"));
+            File.WriteAllBytes(Path.Combine(root, "invalid.zipmod"), new byte[] { 1, 2, 3, 4, 5, 6, 7, 8, 9 });
+
+            var sequential = ModScanner.ScanFolder(root, maxDegreeOfParallelism: 1);
+            var parallel = ModScanner.ScanFolder(root, maxDegreeOfParallelism: 4);
+
+            Assert.Equal(sequential.Roots, parallel.Roots);
+            Assert.Equal(
+                sequential.Mods.Select(m => (m.FilePath, m.RelativePath, m.Guid, m.Version, m.IsActive, m.IsDisabled, m.ShadowedBy)),
+                parallel.Mods.Select(m => (m.FilePath, m.RelativePath, m.Guid, m.Version, m.IsActive, m.IsDisabled, m.ShadowedBy)));
+            Assert.Equal(
+                sequential.Diagnostics.Select(d => (d.FilePath, d.RelativePath, d.Kind, d.Severity, d.Message, d.ModGuid)),
+                parallel.Diagnostics.Select(d => (d.FilePath, d.RelativePath, d.Kind, d.Severity, d.Message, d.ModGuid)));
+            Assert.Equal(13, parallel.Mods.Count);
+            Assert.Single(parallel.Mods, m => m.IsActive && m.Guid == "com.example.dup");
+            Assert.Single(parallel.Mods, m => m.IsDisabled);
+            Assert.Contains(parallel.Diagnostics, d => d.Kind == ModDiagnosticKind.InvalidArchive);
+            Assert.Contains(parallel.Diagnostics, d => d.Kind == ModDiagnosticKind.Duplicate);
+        }
+        finally
+        {
+            Synthetic.CleanupTempFolder(baseDir);
+        }
+    }
+
     [Theory]
     [InlineData("a.zipmod", true, false)]
     [InlineData("a.ZIP", true, false)]

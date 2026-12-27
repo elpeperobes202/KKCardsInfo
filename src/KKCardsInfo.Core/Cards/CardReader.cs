@@ -30,7 +30,7 @@ internal sealed class CharacterPayload
 public static class CardReader
 {
     private const int MaxBlockIndexBytes = 64 * 1024 * 1024;
-    private const int MaxBlockBytes = 512 * 1024 * 1024;
+    private const int MaxParameterBlockBytes = 16 * 1024 * 1024;
     private const int MaxParameterBytes = 16 * 1024 * 1024;
     private const long MaxPreviewBytes = 64L * 1024 * 1024;
 
@@ -59,11 +59,16 @@ public static class CardReader
     public static bool IsSupportedCardExtension(string path) =>
         string.Equals(Path.GetExtension(path), ".png", StringComparison.OrdinalIgnoreCase);
 
-    public static CardReadOutcome ReadFile(string path, CancellationToken cancellationToken = default)
+    public static CardReadOutcome ReadFile(
+        string path,
+        CancellationToken cancellationToken = default,
+        int scanChunkBytes = 4 * 1024 * 1024)
     {
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (scanChunkBytes < 1024)
+                throw new ArgumentOutOfRangeException(nameof(scanChunkBytes));
             var info = new FileInfo(path);
             if (!info.Exists)
                 return Failure(path, "File not found.");
@@ -94,7 +99,7 @@ public static class CardReader
                 return new CardReadOutcome { FilePath = path, Card = card };
             }
 
-            var sceneCard = ReadSceneCard(stream, path, info, png, fileLength, cancellationToken);
+            var sceneCard = ReadSceneCard(stream, path, info, png, fileLength, scanChunkBytes, cancellationToken);
             return new CardReadOutcome { FilePath = path, Card = sceneCard };
         }
         catch (OperationCanceledException)
@@ -205,7 +210,7 @@ public static class CardReader
         };
     }
 
-    private static CardInfo ReadSceneCard(FileStream stream, string path, FileInfo info, PngInfo png, long fileLength, CancellationToken cancellationToken)
+    private static CardInfo ReadSceneCard(FileStream stream, string path, FileInfo info, PngInfo png, long fileLength, int scanChunkBytes, CancellationToken cancellationToken)
     {
         stream.Position = png.PayloadOffset;
         if (!TryRead7BitString(stream, 64, out var versionBytes))
@@ -222,7 +227,8 @@ public static class CardReader
             png.PayloadOffset,
             fileLength,
             SceneMarkerPatterns,
-            cancellationToken);
+            cancellationToken,
+            chunkSize: scanChunkBytes);
         var tailPositions = markerPositions[0];
         var prefixedTails = tailPositions.Where(p => p > png.PayloadOffset && ReadByteAt(stream, p - 1) == KStudioMarkerBytes.Length).ToList();
         var tailCandidates = prefixedTails.Count > 0 ? prefixedTails : tailPositions;
@@ -230,13 +236,14 @@ public static class CardReader
 
         long tailMarkerStart = -1;
         KkExParseResult? sceneExt = null;
+        string? lastTailFailure = null;
 
         for (var i = tailCandidates.Count - 1; i >= 0; i--)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var markerStart = tailCandidates[i];
             var trailingStart = markerStart + KStudioMarkerBytes.Length;
-            if (TryParseSceneTrailing(stream, trailingStart, fileLength, out var ext, out var trailingWarning))
+            if (TryParseSceneTrailing(stream, trailingStart, fileLength, cancellationToken, out var ext, out var trailingWarning, out var failureReason))
             {
                 tailMarkerStart = markerStart;
                 sceneExt = ext;
@@ -244,6 +251,7 @@ public static class CardReader
                     warnings.Add(trailingWarning);
                 break;
             }
+            lastTailFailure = failureReason;
         }
 
         if (tailMarkerStart < 0)
@@ -252,7 +260,8 @@ public static class CardReader
                 throw new CardFormatException("Not a recognized Koikatsu character or scene card.");
 
             tailMarkerStart = tailCandidates[^1];
-            warnings.Add("Scene extended data after 【KStudio】 could not be parsed; mod references from it are unavailable.");
+            var suffix = string.IsNullOrWhiteSpace(lastTailFailure) ? string.Empty : $" ({lastTailFailure})";
+            warnings.Add($"Scene extended data after 【KStudio】 could not be parsed{suffix}; mod references from it are unavailable.");
         }
 
         var references = new List<ModReference>();
@@ -369,53 +378,112 @@ public static class CardReader
         return sawDigit;
     }
 
-    private static bool TryParseSceneTrailing(FileStream stream, long trailingStart, long fileLength, out KkExParseResult? ext, out string? warning)
+    private static bool TryParseSceneTrailing(
+        FileStream stream,
+        long trailingStart,
+        long fileLength,
+        CancellationToken cancellationToken,
+        out KkExParseResult? ext,
+        out string? warning,
+        out string? failureReason)
     {
         ext = null;
         warning = null;
+        failureReason = null;
         if (trailingStart == fileLength)
             return true;
         if (trailingStart > fileLength)
+        {
+            failureReason = "the 【KStudio】 marker is past the end of the file";
             return false;
+        }
 
         stream.Position = trailingStart;
         if (!TryRead7BitString(stream, 16, out var markerBytes))
+        {
+            failureReason = "truncated header after 【KStudio】";
             return false;
-        if (Encoding.UTF8.GetString(markerBytes) != "KKEx")
+        }
+        var marker = Encoding.UTF8.GetString(markerBytes);
+        if (marker != "KKEx")
+        {
+            failureReason = $"expected 'KKEx' after 【KStudio】 but found '{marker}'";
             return false;
+        }
 
         Span<byte> buffer = stackalloc byte[4];
         if (stream.Length - stream.Position < 4)
+        {
+            failureReason = "truncated KKEx version";
             return false;
+        }
         stream.ReadExactly(buffer);
         var version = BinaryPrimitives.ReadInt32LittleEndian(buffer);
         if (version < 0 || version > 100)
-            return false;
-
-        stream.ReadExactly(buffer);
-        var length = BinaryPrimitives.ReadInt32LittleEndian(buffer);
-        if (length < 0 || length > fileLength - stream.Position)
-            return false;
-
-        var blob = new byte[length];
-        stream.ReadExactly(blob);
-        if (blob.Length > 0)
         {
-            try
-            {
-                var root = MessagePackReader.ReadSingle(blob, out _);
-                if (root is not MpMap)
-                    return false;
-            }
-            catch (Exception ex) when (ex is not OutOfMemoryException)
-            {
-                return false;
-            }
+            failureReason = $"unsupported KKEx version {version}";
+            return false;
         }
 
-        ext = KkExParser.Parse(blob);
-        if (stream.Position < fileLength)
-            warning = $"Unexpected {fileLength - stream.Position} trailing byte(s) after scene extended data.";
+        if (stream.Length - stream.Position < 4)
+        {
+            failureReason = "truncated KKEx length";
+            return false;
+        }
+        stream.ReadExactly(buffer);
+        var length = BinaryPrimitives.ReadInt32LittleEndian(buffer);
+        if (length < 0)
+        {
+            failureReason = $"invalid KKEx length {length}";
+            return false;
+        }
+
+        var dataStart = stream.Position;
+        var available = fileLength - dataStart;
+        if (length == 0)
+        {
+            ext = new KkExParseResult { RootMapRecognized = true };
+            if (available > 0)
+                warning = $"Unexpected {available} trailing byte(s) after scene extended data.";
+            return true;
+        }
+
+        if (available <= 0)
+        {
+            failureReason = "KKEx extended data is missing";
+            return false;
+        }
+
+        var truncated = length > available;
+        var actualAvailable = Math.Min(length, available);
+        var parsed = KkExParser.ParseStream(
+            stream,
+            dataStart,
+            length,
+            actualAvailable,
+            allowTruncated: truncated,
+            needsFullData: UniversalAutoResolverData.IsUarId,
+            cancellationToken: cancellationToken);
+
+        if (!parsed.RootMapRecognized)
+        {
+            failureReason = parsed.Warnings.FirstOrDefault() ?? "extended data is not a valid MessagePack map";
+            return false;
+        }
+
+        ext = parsed;
+        if (truncated)
+        {
+            var missing = length - available;
+            warning = $"Scene file is truncated: extended data declares {length} byte(s) but only {available} byte(s) are present ({missing} byte(s) missing). Recovered {parsed.Plugins.Count} plugin entry/entries; references may be incomplete.";
+        }
+        else
+        {
+            stream.Position = dataStart + length;
+            if (stream.Position < fileLength)
+                warning = $"Unexpected {fileLength - stream.Position} trailing byte(s) after scene extended data.";
+        }
+
         return true;
     }
 
@@ -458,8 +526,16 @@ public static class CardReader
         var kkexBlock = blocks.FirstOrDefault(b => string.Equals(b.Name, "KKEx", StringComparison.OrdinalIgnoreCase));
         if (kkexBlock != null)
         {
-            var blob = ReadBlock(stream, payloadStart, payloadLength, kkexBlock);
-            var parsed = KkExParser.Parse(blob);
+            ValidateBlock(payloadStart, payloadLength, kkexBlock, kkexBlock.Name);
+            var kkexStart = payloadStart + kkexBlock.Position;
+            var available = Math.Min(kkexBlock.Size, fileLength - kkexStart);
+            var parsed = KkExParser.ParseStream(
+                stream,
+                kkexStart,
+                kkexBlock.Size,
+                available,
+                allowTruncated: false,
+                needsFullData: UniversalAutoResolverData.IsUarId);
             MergeExt(ext, parsed);
         }
 
@@ -539,11 +615,16 @@ public static class CardReader
         return blocks;
     }
 
-    private static byte[] ReadBlock(FileStream stream, long payloadStart, long payloadLength, BlockEntry block)
+    private static void ValidateBlock(long payloadStart, long payloadLength, BlockEntry block, string displayName)
     {
         if (block.Position > payloadLength || block.Size > payloadLength - block.Position)
-            throw new CardFormatException($"Block '{block.Name}' lies outside the character payload.");
-        if (block.Size > MaxBlockBytes)
+            throw new CardFormatException($"Block '{displayName}' lies outside the character payload.");
+    }
+
+    private static byte[] ReadBlock(FileStream stream, long payloadStart, long payloadLength, BlockEntry block)
+    {
+        ValidateBlock(payloadStart, payloadLength, block, block.Name);
+        if (block.Size > MaxParameterBlockBytes)
             throw new CardFormatException($"Block '{block.Name}' is too large.");
 
         stream.Position = payloadStart + block.Position;

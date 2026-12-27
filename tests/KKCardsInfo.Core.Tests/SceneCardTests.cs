@@ -144,6 +144,63 @@ public class SceneCardTests
     }
 
     [Fact]
+    public void Embedded_character_with_large_plugin_data_still_extracts_uar_references()
+    {
+        var bigBlob = new byte[1024 * 1024];
+        var embedded = Synthetic.BuildCharacterPayload(
+            marker: Synthetic.MarkerKk,
+            name: "Big Embedded",
+            extBlob: Synthetic.ExtBlob(
+                ("com.example.bigembedded", Synthetic.PluginData(3, ("Blob", bigBlob))),
+                (Synthetic.UarId, Synthetic.CharacterUarPluginData(
+                    Synthetic.ResolveBlob("com.example.embeddedmod", name: "Embedded Mod")))));
+        var bytes = Synthetic.BuildSceneCard(extBlob: null, embeddedCharacters: new[] { embedded });
+        var path = Synthetic.WriteTempFile(bytes);
+        try
+        {
+            var outcome = CardReader.ReadFile(path);
+            Assert.True(outcome.Success, string.Join("; ", outcome.Errors));
+            var card = outcome.Card!;
+            Assert.Equal(1, card.EmbeddedCharacterCount);
+            Assert.Equal("com.example.embeddedmod", Assert.Single(card.References).Guid);
+            var other = Assert.Single(card.OtherPlugins);
+            Assert.Equal("com.example.bigembedded", other.Id);
+            Assert.Equal(3, other.Version);
+            Assert.Empty(card.Warnings);
+        }
+        finally
+        {
+            Synthetic.CleanupTempFile(path);
+        }
+    }
+
+    [Fact]
+    public void Truncated_scene_extended_data_recovers_complete_uar_entries_with_clear_warning()
+    {
+        var ext = Synthetic.ExtBlob(
+            (Synthetic.UarId, Synthetic.SceneUarPluginData(mapGuid: "com.example.map")),
+            ("com.example.big", Synthetic.PluginData(1, ("Blob", new byte[4096]))));
+        var full = Synthetic.BuildSceneCard(extBlob: ext, embeddedCharacters: null);
+        var truncated = full.AsSpan(0, full.Length - 1000).ToArray();
+        var path = Synthetic.WriteTempFile(truncated);
+        try
+        {
+            var outcome = CardReader.ReadFile(path);
+            Assert.True(outcome.Success, string.Join("; ", outcome.Errors));
+            var card = outcome.Card!;
+            Assert.Equal("com.example.map", Assert.Single(card.References).Guid);
+            Assert.Contains(card.Warnings, w =>
+                w.Contains("Scene file is truncated", StringComparison.Ordinal) &&
+                w.Contains("missing", StringComparison.OrdinalIgnoreCase) &&
+                w.Contains("references may be incomplete", StringComparison.OrdinalIgnoreCase));
+        }
+        finally
+        {
+            Synthetic.CleanupTempFile(path);
+        }
+    }
+
+    [Fact]
     public void Malformed_trailing_kkex_data_warns_instead_of_failing_the_scene()
     {
         var badExt = Mp.Encode(Mp.Arr(1, 2));

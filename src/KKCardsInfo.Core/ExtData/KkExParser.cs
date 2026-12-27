@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text;
 
 namespace KKCardsInfo.Core.ExtData;
 
@@ -16,6 +17,8 @@ public sealed class KkExParseResult
 {
     public Dictionary<string, PluginEntry> Plugins { get; } = new(StringComparer.OrdinalIgnoreCase);
     public List<string> Warnings { get; } = new();
+    public bool WasTruncated { get; internal set; }
+    public bool RootMapRecognized { get; internal set; }
 }
 
 /// <summary>
@@ -60,6 +63,173 @@ public static class KkExParser
         }
 
         return result;
+    }
+
+    public static KkExParseResult ParseStream(
+        Stream stream,
+        long offset,
+        long declaredLength,
+        long availableLength,
+        bool allowTruncated,
+        Func<string, bool>? needsFullData = null,
+        CancellationToken cancellationToken = default)
+    {
+        var result = new KkExParseResult();
+        if (declaredLength <= 0 || availableLength <= 0)
+            return result;
+
+        if (offset < 0 || offset > stream.Length)
+        {
+            result.Warnings.Add("Extended save data offset is outside the file.");
+            return result;
+        }
+
+        var truncated = declaredLength > availableLength;
+        var actualAvailable = Math.Min(Math.Min(declaredLength, availableLength), stream.Length - offset);
+        if (actualAvailable < declaredLength)
+            truncated = true;
+        result.WasTruncated = truncated;
+
+        if (actualAvailable <= 0)
+        {
+            result.Warnings.Add("Extended save data has no available bytes.");
+            return result;
+        }
+
+        var reader = new MessagePackStreamReader(stream, offset, actualAvailable);
+        try
+        {
+            var topToken = reader.ReadHeader();
+            if (topToken.Kind != MpTokenKind.Map)
+            {
+                reader.SkipPayload(topToken);
+                result.Warnings.Add("Extended save data is not a MessagePack map.");
+                return result;
+            }
+
+            result.RootMapRecognized = true;
+            for (var i = 0L; i < topToken.Count; i++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var keyToken = reader.ReadHeader();
+                if (keyToken.Kind != MpTokenKind.String)
+                {
+                    reader.SkipPayload(keyToken);
+                    if (!(truncated && allowTruncated))
+                        result.Warnings.Add($"Plugin key at extended-data entry {i} is not a string; remaining extended data could not be parsed.");
+                    break;
+                }
+                if (keyToken.Count > int.MaxValue)
+                    throw new MessagePackFormatException("Plugin key is too large.");
+                var id = reader.ReadString((int)keyToken.Count);
+
+                if (string.IsNullOrWhiteSpace(id))
+                {
+                    reader.SkipValue(0);
+                    continue;
+                }
+
+                var parseData = needsFullData == null || needsFullData(id);
+                var entry = ParsePluginStream(reader, id, parseData, result.Warnings);
+                if (entry != null)
+                    result.Plugins[id] = entry;
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            if (truncated && allowTruncated)
+                result.Warnings.Add($"Extended save data ended prematurely after {result.Plugins.Count} plugin(s): {ex.Message}");
+            else
+                result.Warnings.Add($"Extended save data is not valid MessagePack: {ex.Message}");
+        }
+
+        return result;
+    }
+
+    private static PluginEntry? ParsePluginStream(
+        MessagePackStreamReader reader,
+        string id,
+        bool parseData,
+        List<string> warnings)
+    {
+        var version = 0;
+        var data = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
+        var token = reader.ReadHeader();
+
+        if (token.Kind == MpTokenKind.Nil)
+            return new PluginEntry { Id = id, Version = 0, Data = data };
+
+        if (token.Kind == MpTokenKind.Array)
+        {
+            for (var i = 0L; i < token.Count; i++)
+            {
+                if (i == 0)
+                {
+                    var value = reader.ReadValue(0);
+                    if (TryToInt(value, out var parsedVersion))
+                        version = parsedVersion;
+                }
+                else if (i == 1)
+                {
+                    if (parseData)
+                    {
+                        var value = reader.ReadValue(0);
+                        data = NormalizeDataMap(value, warnings, id);
+                    }
+                    else
+                    {
+                        reader.SkipValue(0);
+                    }
+                }
+                else
+                {
+                    reader.SkipValue(0);
+                }
+            }
+
+            return new PluginEntry { Id = id, Version = version, Data = data };
+        }
+
+        if (token.Kind == MpTokenKind.Map)
+        {
+            for (var i = 0L; i < token.Count; i++)
+            {
+                var key = reader.ReadValue(0);
+                var keyName = key as string ?? Convert.ToString(key, CultureInfo.InvariantCulture);
+                if (keyName == "0" || string.Equals(keyName, "version", StringComparison.OrdinalIgnoreCase))
+                {
+                    var value = reader.ReadValue(0);
+                    if (TryToInt(value, out var parsedVersion))
+                        version = parsedVersion;
+                }
+                else if (keyName == "1" || string.Equals(keyName, "data", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (parseData)
+                    {
+                        var value = reader.ReadValue(0);
+                        data = NormalizeDataMap(value, warnings, id);
+                    }
+                    else
+                    {
+                        reader.SkipValue(0);
+                    }
+                }
+                else
+                {
+                    reader.SkipValue(0);
+                }
+            }
+
+            return new PluginEntry { Id = id, Version = version, Data = data };
+        }
+
+        reader.SkipPayload(token);
+        warnings.Add($"Plugin '{id}' has an unexpected extended data payload.");
+        return new PluginEntry { Id = id, Version = 0, DataValid = false };
     }
 
     private static PluginEntry? ParsePlugin(string id, object? value, List<string> warnings)

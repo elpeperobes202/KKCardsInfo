@@ -38,4 +38,5 @@ public sealed record DiagnosticRow(
     string Severity,
     string Source,
     string File,
-    string Message);
+    string Message,
+    string? CardPath = null);

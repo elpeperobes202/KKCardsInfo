@@ -20,6 +20,9 @@ public sealed class GuidPatternScanner
     private readonly int[] _fail;
     private readonly int[][] _outputs;
     private readonly byte[] _byteMap;
+    private readonly byte[] _tokenMap;
+    private readonly int[] _patternLengths;
+    private readonly int _maxPatternLength;
     private readonly string[] _canonicalGuids;
     private readonly Dictionary<string, string> _originalGuidByNormalized = new(StringComparer.OrdinalIgnoreCase);
 
@@ -51,9 +54,17 @@ public sealed class GuidPatternScanner
         }
 
         _canonicalGuids = canonical.ToArray();
+        _patternLengths = patterns.Select(p => p.Length).ToArray();
+        _maxPatternLength = _patternLengths.Length == 0 ? 0 : _patternLengths.Max();
         _byteMap = new byte[256];
+        _tokenMap = new byte[256];
         for (var i = 0; i < 256; i++)
+        {
             _byteMap[i] = i >= 'A' && i <= 'Z' ? (byte)(i + 32) : (byte)i;
+            if (i is >= (byte)'A' and <= (byte)'Z' or >= (byte)'a' and <= (byte)'z' or >= (byte)'0' and <= (byte)'9' ||
+                i is (byte)'_' or (byte)'-' or (byte)'.')
+                _tokenMap[i] = 1;
+        }
 
         var children = new List<Dictionary<byte, int>> { new() };
         var directOutputs = new List<List<int>> { new() };
@@ -162,14 +173,21 @@ public sealed class GuidPatternScanner
 
         var matchCounts = new int[_canonicalGuids.Length];
         var buffer = ArrayPool<byte>.Shared.Rent(chunkSize);
+        var ringSize = _maxPatternLength + 2;
+        var ring = ringSize > 0 ? new byte[ringSize] : Array.Empty<byte>();
+        var pendingIds = new List<int>(4);
+        var pendingLeftOk = new List<bool>(4);
         try
         {
             stream.Position = start;
             long position = start;
             var state = 0;
+            var localIndex = 0L;
             var byteMap = _byteMap;
+            var tokenMap = _tokenMap;
             var outputs = _outputs;
             var fail = _fail;
+            var lengths = _patternLengths;
 
             while (position < end)
             {
@@ -184,10 +202,39 @@ public sealed class GuidPatternScanner
                     var transitions = _transitions!;
                     for (var i = 0; i < read; i++)
                     {
-                        state = transitions[(state << 8) + byteMap[buffer[i]]];
+                        var raw = buffer[i];
+                        if (pendingIds.Count > 0)
+                        {
+                            if (tokenMap[raw] == 0)
+                            {
+                                for (var k = 0; k < pendingIds.Count; k++)
+                                {
+                                    if (pendingLeftOk[k])
+                                        matchCounts[pendingIds[k]]++;
+                                }
+                            }
+                            pendingIds.Clear();
+                            pendingLeftOk.Clear();
+                        }
+
+                        ring[localIndex % ringSize] = raw;
+                        state = transitions[(state << 8) + byteMap[raw]];
                         var matched = outputs[state];
-                        for (var j = 0; j < matched.Length; j++)
-                            matchCounts[matched[j]]++;
+                        if (matched.Length > 0)
+                        {
+                            for (var j = 0; j < matched.Length; j++)
+                            {
+                                var id = matched[j];
+                                var startLocal = localIndex - lengths[id] + 1;
+                                var leftOk = true;
+                                if (startLocal > 0)
+                                    leftOk = tokenMap[ring[(startLocal - 1) % ringSize]] == 0;
+                                pendingIds.Add(id);
+                                pendingLeftOk.Add(leftOk);
+                            }
+                        }
+
+                        localIndex++;
                     }
                 }
                 else
@@ -195,19 +242,57 @@ public sealed class GuidPatternScanner
                     var sparseNext = _sparseNext!;
                     for (var i = 0; i < read; i++)
                     {
-                        var b = byteMap[buffer[i]];
+                        var raw = buffer[i];
+                        if (pendingIds.Count > 0)
+                        {
+                            if (tokenMap[raw] == 0)
+                            {
+                                for (var k = 0; k < pendingIds.Count; k++)
+                                {
+                                    if (pendingLeftOk[k])
+                                        matchCounts[pendingIds[k]]++;
+                                }
+                            }
+                            pendingIds.Clear();
+                            pendingLeftOk.Clear();
+                        }
+
+                        ring[localIndex % ringSize] = raw;
+                        var b = byteMap[raw];
                         while (state != 0 && !sparseNext[state].ContainsKey(b))
                             state = fail[state];
                         if (sparseNext[state].TryGetValue(b, out var next))
                             state = next;
 
                         var matched = outputs[state];
-                        for (var j = 0; j < matched.Length; j++)
-                            matchCounts[matched[j]]++;
+                        if (matched.Length > 0)
+                        {
+                            for (var j = 0; j < matched.Length; j++)
+                            {
+                                var id = matched[j];
+                                var startLocal = localIndex - lengths[id] + 1;
+                                var leftOk = true;
+                                if (startLocal > 0)
+                                    leftOk = tokenMap[ring[(startLocal - 1) % ringSize]] == 0;
+                                pendingIds.Add(id);
+                                pendingLeftOk.Add(leftOk);
+                            }
+                        }
+
+                        localIndex++;
                     }
                 }
 
                 position += read;
+            }
+
+            if (pendingIds.Count > 0)
+            {
+                for (var k = 0; k < pendingIds.Count; k++)
+                {
+                    if (pendingLeftOk[k])
+                        matchCounts[pendingIds[k]]++;
+                }
             }
         }
         finally

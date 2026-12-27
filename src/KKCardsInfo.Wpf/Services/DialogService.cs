@@ -1,5 +1,6 @@
 using System.IO;
 using System.Windows;
+using KKCardsInfo.Core.Configuration;
 using Microsoft.Win32;
 using KKCardsInfo.Wpf.Views;
 
@@ -19,6 +20,7 @@ public interface IDialogService
     bool Confirm(string title, string message);
     ModFolderLoadAction AskModFolderAction(string newFolder);
     void ShowLongText(string title, string heading, string message, bool isError = false);
+    AppSettings? ShowSettings(AppSettings current, string settingsPath, string logPath, bool usingFallback);
 }
 
 public sealed class WpfDialogService : IDialogService
@@ -87,5 +89,13 @@ public sealed class WpfDialogService : IDialogService
         if (Application.Current?.MainWindow is { IsLoaded: true } owner && !ReferenceEquals(owner, dialog))
             dialog.Owner = owner;
         dialog.ShowDialog();
+    }
+
+    public AppSettings? ShowSettings(AppSettings current, string settingsPath, string logPath, bool usingFallback)
+    {
+        var dialog = new SettingsWindow(current, settingsPath, logPath, usingFallback);
+        if (Application.Current?.MainWindow is { IsLoaded: true } owner && !ReferenceEquals(owner, dialog))
+            dialog.Owner = owner;
+        return dialog.ShowDialog() == true ? dialog.Result : null;
     }
 }

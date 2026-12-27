@@ -316,6 +316,38 @@ public class AnalysisReportBuilderTests
     }
 
     [Fact]
+    public void Heuristic_scan_can_be_disabled_without_affecting_structured_references()
+    {
+        var uar = Synthetic.CharacterUarPluginData(Synthetic.ResolveBlob("com.example.struct", name: "Struct Mod"));
+        var ext = Synthetic.ExtBlob(
+            (Synthetic.UarId, uar),
+            ("com.example.mysteryplugin", Synthetic.PluginData(1, ("note", "com.example.heuristic"))));
+        var bytes = Synthetic.BuildCharacterCard(name: "Card", extBlob: ext);
+        var path = Synthetic.WriteTempFile(bytes);
+        try
+        {
+            var card = CardReader.ReadFile(path).Card!;
+            var structMod = Mod("com.example.struct", "Struct Mod");
+            var heuristicMod = Mod("com.example.heuristic", "Heuristic Mod");
+
+            var report = AnalysisReportBuilder.Build(
+                new[] { card },
+                ModSetOf(structMod, heuristicMod),
+                options: new AnalysisOptions(EnableHeuristicScan: false));
+
+            var analysis = Assert.Single(report.Cards);
+            Assert.Equal(ReferenceStatus.Used, Assert.Single(analysis.References).Status);
+            Assert.Empty(analysis.PossibleReferences);
+            Assert.Empty(report.PossibleReferences);
+            Assert.Equal(new[] { "com.example.heuristic" }, report.UnusedMods.Select(m => m.Guid).ToArray());
+        }
+        finally
+        {
+            Synthetic.CleanupTempFile(path);
+        }
+    }
+
+    [Fact]
     public void Progress_is_reported_and_cancellation_is_honored()
     {
         var card = Card("A", CardGame.Koikatsu, Ref("com.example.a"));
