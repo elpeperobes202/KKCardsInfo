@@ -12,6 +12,10 @@ A Windows desktop app that shows which Sideloader mods (zipmods) your Koikatsu a
 - Windows 10 or 11 (x64)
 - Character or Studio scene cards (`.png`)
 - Mods as `.zipmod` or `.zip` archives with a `manifest.xml` at their root
+
+## Download
+
+Get `KKCardsInfo-1.0.0-win-x64.exe` from the [latest release](https://github.com/elpeperobes202/KKCardsInfo/releases/latest). No .NET installation is required.
  
 ## Usage
  
