@@ -19,7 +19,8 @@ public plugin source where available.
   match must be delimited by non-token bytes (ASCII letters, digits, `_`, `-`,
   and `.` adjacent to a match cause it to be rejected). This prevents GUIDs
   embedded inside longer tokens (for example `RandomPlay` inside `RandomPlay5`)
-  from appearing as possible references.
+  from appearing as possible references. Large non-UAR binary values (64 KB or
+  more, such as embedded textures) are skipped by the heuristic scanner.
 
 ## Findings
 

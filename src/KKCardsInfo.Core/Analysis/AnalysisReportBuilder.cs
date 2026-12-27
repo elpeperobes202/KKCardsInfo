@@ -54,7 +54,11 @@ public static class AnalysisReportBuilder
             var scanner = new GuidPatternScanner(lookup.AllByGuid.Values.Select(m => m.Guid));
             var scanWork = builds.ToDictionary(
                 b => b.Card.FilePath,
-                b => Math.Max(1L, b.Card.FileSizeBytes - Math.Min(b.Card.PayloadOffset, b.Card.FileSizeBytes)),
+                b =>
+                {
+                    var start = Math.Min(b.Card.PayloadOffset, b.Card.FileSizeBytes);
+                    return Math.Max(1L, GuidPatternScanner.GetScannableByteCount(start, b.Card.FileSizeBytes, b.Card.HeuristicSkipRanges));
+                },
                 StringComparer.OrdinalIgnoreCase);
             var totalScanWork = scanWork.Values.Sum();
             var completedScanWork = 0L;
@@ -70,12 +74,40 @@ public static class AnalysisReportBuilder
                 var structural = new HashSet<string>(
                     build.Card.References.Select(r => r.Guid.Trim()).Where(g => g.Length > 0),
                     StringComparer.OrdinalIgnoreCase);
+                var workForCard = scanWork[build.Card.FilePath];
+                var cardScanned = new long[1];
+                var reportSubProgress = progress != null && workForCard > scanChunkBytes * 2L;
+                Action<long>? onBytesScanned = null;
+                if (reportSubProgress)
+                {
+                    onBytesScanned = delta =>
+                    {
+                        Interlocked.Add(ref cardScanned[0], delta);
+                        var totalDone = Interlocked.Add(ref completedScanWork, delta);
+                        progress!.Report(new AnalysisProgress(
+                            Volatile.Read(ref processedSteps),
+                            totalSteps,
+                            "Scanning card data for possible references",
+                            totalDone,
+                            totalScanWork));
+                    };
+                }
 
                 try
                 {
-                    using var stream = new FileStream(build.Card.FilePath, FileMode.Open, FileAccess.Read, FileShare.Read, 128 * 1024, FileOptions.SequentialScan);
-                    var end = Math.Min(build.Card.FileSizeBytes, stream.Length);
-                    var counts = scanner.Scan(stream, Math.Min(build.Card.PayloadOffset, end), end, cancellationToken, scanChunkBytes);
+                    var fileLength = new FileInfo(build.Card.FilePath).Length;
+                    var end = Math.Min(build.Card.FileSizeBytes, fileLength);
+                    var scanStart = Math.Min(build.Card.PayloadOffset, end);
+                    var innerDegree = builds.Count > 1 ? 1 : maxParallelism;
+                    var counts = scanner.ScanFile(
+                        build.Card.FilePath,
+                        scanStart,
+                        end,
+                        build.Card.HeuristicSkipRanges,
+                        innerDegree,
+                        scanChunkBytes,
+                        cancellationToken,
+                        onBytesScanned);
                     foreach (var pair in counts)
                     {
                         if (structural.Contains(pair.Key))
@@ -118,8 +150,11 @@ public static class AnalysisReportBuilder
                     }
                 }
 
+                var remainingWork = Math.Max(0, workForCard - Interlocked.Read(ref cardScanned[0]));
+                if (remainingWork > 0)
+                    Interlocked.Add(ref completedScanWork, remainingWork);
                 var processed = Interlocked.Increment(ref processedSteps);
-                var completedWork = Interlocked.Add(ref completedScanWork, scanWork[build.Card.FilePath]);
+                var completedWork = Interlocked.Read(ref completedScanWork);
                 progress?.Report(new AnalysisProgress(
                     processed,
                     totalSteps,

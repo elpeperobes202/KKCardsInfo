@@ -25,16 +25,23 @@
                    FontWeight="SemiBold"
                    Foreground="{StaticResource TextBrush}"
                    TextWrapping="Wrap"/>
-        <TextBlock Grid.Row="1"
-                   Text="The text below can be scrolled and copied."
-                   FontSize="11.5"
-                   Foreground="{StaticResource MutedBrush}"
-                   Margin="0,4,0,8"/>
+        <Grid Grid.Row="1" Margin="0,4,0,8">
+            <TextBlock Text="The text below can be scrolled and copied."
+                       FontSize="11.5"
+                       Foreground="{StaticResource MutedBrush}"
+                       VerticalAlignment="Center"/>
+            <CheckBox x:Name="WrapCheck"
+                      Content="Wrap text"
+                      HorizontalAlignment="Right"
+                      VerticalAlignment="Center"
+                      Checked="WrapCheck_Changed"
+                      Unchecked="WrapCheck_Changed"/>
+        </Grid>
         <TextBox x:Name="BodyTextBox"
                  Grid.Row="2"
                  Style="{StaticResource ScrollableTextBox}"
                  IsReadOnly="True"
-                 TextWrapping="Wrap"
+                 TextWrapping="NoWrap"
                  AcceptsReturn="True"
                  VerticalContentAlignment="Top"
                  FontFamily="Consolas"

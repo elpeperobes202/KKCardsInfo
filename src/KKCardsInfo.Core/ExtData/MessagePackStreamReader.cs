@@ -235,7 +235,7 @@ internal sealed class MessagePackStreamReader
         }
     }
 
-    public void SkipValue(int depth)
+    public void SkipValue(int depth, Action<long, long>? onBinary = null)
     {
         if (depth > MaxDepth)
             throw new MessagePackFormatException("MessagePack nesting is too deep.");
@@ -244,21 +244,27 @@ internal sealed class MessagePackStreamReader
         switch (token.Kind)
         {
             case MpTokenKind.String:
-            case MpTokenKind.Bin:
                 Skip(token.Count);
                 break;
+            case MpTokenKind.Bin:
+            {
+                var dataStart = _position;
+                Skip(token.Count);
+                onBinary?.Invoke(dataStart, token.Count);
+                break;
+            }
             case MpTokenKind.Ext:
                 Skip(1 + token.Count);
                 break;
             case MpTokenKind.Array:
                 for (var i = 0L; i < token.Count; i++)
-                    SkipValue(depth + 1);
+                    SkipValue(depth + 1, onBinary);
                 break;
             case MpTokenKind.Map:
                 for (var i = 0L; i < token.Count; i++)
                 {
-                    SkipValue(depth + 1);
-                    SkipValue(depth + 1);
+                    SkipValue(depth + 1, onBinary);
+                    SkipValue(depth + 1, onBinary);
                 }
                 break;
         }

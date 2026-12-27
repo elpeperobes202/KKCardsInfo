@@ -348,6 +348,39 @@ public class AnalysisReportBuilderTests
     }
 
     [Fact]
+    public void Large_non_uar_binary_values_are_skipped_by_the_heuristic_scan()
+    {
+        const string hiddenGuid = "com.example.hiddenbig";
+        const string visibleGuid = "com.example.visibletext";
+        var bigBlob = new byte[128 * 1024];
+        var guidBytes = System.Text.Encoding.UTF8.GetBytes(hiddenGuid);
+        Buffer.BlockCopy(guidBytes, 0, bigBlob, 1024, guidBytes.Length);
+        var ext = Synthetic.ExtBlob(
+            ("com.example.big", Synthetic.PluginData(1, ("Blob", bigBlob))),
+            ("com.example.small", Synthetic.PluginData(1, ("Note", visibleGuid))));
+        var bytes = Synthetic.BuildCharacterCard(name: "Skip Ranges", extBlob: ext);
+        var path = Synthetic.WriteTempFile(bytes);
+        try
+        {
+            var card = CardReader.ReadFile(path).Card!;
+            Assert.Contains(card.HeuristicSkipRanges, r => r.Length >= 128 * 1024);
+
+            var report = AnalysisReportBuilder.Build(
+                new[] { card },
+                ModSetOf(
+                    Mod(hiddenGuid, "Hidden Big"),
+                    Mod(visibleGuid, "Visible Text")));
+
+            var possible = Assert.Single(Assert.Single(report.Cards).PossibleReferences);
+            Assert.Equal(visibleGuid, possible.Guid);
+        }
+        finally
+        {
+            Synthetic.CleanupTempFile(path);
+        }
+    }
+
+    [Fact]
     public void Progress_is_reported_and_cancellation_is_honored()
     {
         var card = Card("A", CardGame.Koikatsu, Ref("com.example.a"));

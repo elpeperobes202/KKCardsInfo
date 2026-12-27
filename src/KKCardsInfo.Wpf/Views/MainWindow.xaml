@@ -54,7 +54,7 @@
         </Grid>
 
         <WrapPanel Grid.Row="1" Margin="0,12,0,6" Orientation="Horizontal">
-            <Button Content="Add Cards..."
+            <Button Content="Add Cards / Scenes..."
                     Style="{StaticResource PrimaryButton}"
                     Command="{Binding AddCardsCommand}"
                     IsEnabled="{Binding IsNotBusy}"
@@ -64,7 +64,7 @@
                     Command="{Binding AddFolderCommand}"
                     IsEnabled="{Binding IsNotBusy}"
                     Margin="0,0,8,6"
-                    ToolTip="Recursively add all .png cards from a folder"/>
+                    ToolTip="Recursively add all .png character and scene cards from a folder"/>
             <Button Content="Remove Selected"
                     Command="{Binding RemoveSelectedCommand}"
                     IsEnabled="{Binding IsNotBusy}"
@@ -95,18 +95,31 @@
             <Button Content="Settings..."
                     Command="{Binding OpenSettingsCommand}"
                     IsEnabled="{Binding IsNotBusy}"
-                    Margin="0,0,16,6"
+                    Margin="0,0,8,6"
                     ToolTip="Performance mode, worker counts, scan buffer, heuristic scan, and logging"/>
+            <Button Content="Info"
+                    Command="{Binding OpenInfoCommand}"
+                    IsEnabled="{Binding IsNotBusy}"
+                    Margin="0,0,16,6"
+                    ToolTip="About KKCardsInfo and repository link"/>
 
-            <StackPanel Orientation="Horizontal" Margin="0,0,14,6" VerticalAlignment="Center">
-                <TextBlock Text="Search"
+            <StackPanel Margin="0,0,14,6" VerticalAlignment="Center">
+                <TextBlock Text="Search cards / scenes"
                            Style="{StaticResource SectionTitle}"
-                           VerticalAlignment="Center"
-                           Margin="0,0,6,0"/>
-                <TextBox Width="210"
-                         Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}"
-                         IsEnabled="{Binding IsNotBusy}"
-                         VerticalAlignment="Center"/>
+                           Margin="0,0,0,3"/>
+                <Grid>
+                    <TextBox Width="270"
+                             Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}"
+                             IsEnabled="{Binding IsNotBusy}"
+                             ToolTip="Searches card/scene name, file name, type, game, file path, load error, and reference GUID, mod name, author, or property"/>
+                    <TextBlock Text="Name, file, type, game, path, GUID, author..."
+                               IsHitTestVisible="False"
+                               Foreground="{StaticResource FaintBrush}"
+                               FontSize="11.5"
+                               VerticalAlignment="Center"
+                               Margin="10,0,0,0"
+                               Visibility="{Binding SearchText, Converter={StaticResource EmptyStringToVisibility}}"/>
+                </Grid>
             </StackPanel>
             <CheckBox Content="Show thumbnails"
                       IsChecked="{Binding ShowThumbnails, Mode=TwoWay}"
@@ -150,7 +163,7 @@
                                    FontSize="14"
                                    FontWeight="SemiBold"
                                    Foreground="{StaticResource TextBrush}"/>
-                        <TextBlock Text="Select a card to inspect"
+                        <TextBlock Text="Select a card or scene to inspect"
                                    FontSize="11.5"
                                    Foreground="{StaticResource FaintBrush}"
                                    HorizontalAlignment="Right"
@@ -162,7 +175,8 @@
                                  SelectedItem="{Binding SelectedCard, Mode=TwoWay}"
                                  Style="{StaticResource CardListBox}"
                                  ItemContainerStyle="{StaticResource CardListItem}"
-                                 SelectionChanged="CardsListBox_SelectionChanged">
+                                 SelectionChanged="CardsListBox_SelectionChanged"
+                                 MouseDoubleClick="CardsListBox_MouseDoubleClick">
                             <ListBox.ItemTemplate>
                                 <DataTemplate>
                                     <Grid>
@@ -217,7 +231,7 @@
                                 </DataTemplate>
                             </ListBox.ItemTemplate>
                         </ListBox>
-                        <TextBlock Text="No cards loaded.&#x0a;Use Add Cards... or Add Folder... to begin."
+                        <TextBlock Text="No cards or scenes loaded.&#x0a;Use Add Cards / Scenes... or Add Folder... to begin."
                                    Style="{StaticResource EmptyHintText}"
                                    Visibility="{Binding HasCards, Converter={StaticResource InverseBoolToVisibility}}"/>
                     </Grid>
@@ -336,6 +350,12 @@
                                      Padding="7,4"
                                      Margin="0,7,0,0"
                                      ToolTip="{Binding SelectedCard.FilePath}"/>
+                            <Button Content="Open in Explorer"
+                                    Style="{StaticResource SecondaryButton}"
+                                    Command="{Binding OpenSelectedCardInExplorerCommand}"
+                                    HorizontalAlignment="Left"
+                                    Margin="0,7,0,0"
+                                    ToolTip="Open File Explorer with this card selected"/>
                         </StackPanel>
                     </Grid>
                 </Border>
@@ -422,44 +442,49 @@
                                         CornerRadius="6"
                                         Padding="10,7"
                                         Margin="0,0,0,6">
-                                    <Grid>
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="*"/>
-                                            <ColumnDefinition Width="Auto"/>
-                                        </Grid.ColumnDefinitions>
-                                        <TextBlock Grid.Column="0"
-                                                   TextWrapping="Wrap"
+                                    <StackPanel>
+                                        <TextBlock TextWrapping="Wrap"
                                                    FontSize="12"
                                                    Foreground="#BBD7FF"
-                                                   VerticalAlignment="Center"
-                                                   Text="Select mods like in File Explorer (click, Ctrl+click, Shift+click, Ctrl+A). Cleanup requires loaded cards and a completed analysis."/>
-                                        <StackPanel Grid.Column="1"
-                                                    Orientation="Horizontal"
-                                                    VerticalAlignment="Center"
-                                                    Margin="12,0,0,0">
-                                            <TextBlock Text="{Binding SelectedUnusedSummary}"
-                                                       FontSize="12"
-                                                       Foreground="{StaticResource MutedBrush}"
-                                                       VerticalAlignment="Center"
-                                                       Margin="0,0,10,0"/>
+                                                   Text="Select mods like in File Explorer (click, Ctrl+click, Shift+click, Ctrl+A). Double-click a row to open it in Explorer. Cleanup requires loaded cards and a completed analysis."/>
+                                        <WrapPanel Orientation="Horizontal" Margin="0,7,0,0">
+                                            <Button Content="Select all unused"
+                                                    Style="{StaticResource SecondaryButton}"
+                                                    Command="{Binding SelectAllUnusedCommand}"
+                                                    Margin="0,0,6,6"/>
+                                            <Button Content="Select unused except Possible refs"
+                                                    Style="{StaticResource SecondaryButton}"
+                                                    Command="{Binding SelectUnusedExceptPossibleReferencesCommand}"
+                                                    Margin="0,0,6,6"/>
                                             <Button Content="Move to unusedMods"
                                                     Style="{StaticResource SecondaryButton}"
                                                     Command="{Binding MoveSelectedUnusedCommand}"
                                                     IsEnabled="{Binding CanCleanupUnused}"
-                                                    Margin="0,0,6,0"/>
+                                                    Margin="0,0,6,6"/>
                                             <Button Content="Delete (Recycle Bin)"
                                                     Style="{StaticResource DangerButton}"
                                                     Command="{Binding DeleteSelectedUnusedCommand}"
-                                                    IsEnabled="{Binding CanCleanupUnused}"/>
-                                        </StackPanel>
-                                    </Grid>
+                                                    IsEnabled="{Binding CanCleanupUnused}"
+                                                    Margin="0,0,12,6"/>
+                                            <TextBlock Text="{Binding SelectedUnusedSummary}"
+                                                       FontSize="12"
+                                                       Foreground="{StaticResource TextBrush}"
+                                                       VerticalAlignment="Center"
+                                                       Margin="0,0,0,6"/>
+                                        </WrapPanel>
+                                        <TextBlock Text="{Binding UnusedSelectionInfo}"
+                                                   FontSize="11.5"
+                                                   Foreground="{StaticResource MutedBrush}"
+                                                   TextWrapping="Wrap"/>
+                                    </StackPanel>
                                 </Border>
                                 <Grid Grid.Row="1">
                                     <DataGrid x:Name="UnusedModsGrid"
                                               ItemsSource="{Binding UnusedMods}"
                                               SelectionMode="Extended"
                                               SelectionUnit="FullRow"
-                                              SelectionChanged="UnusedModsGrid_SelectionChanged">
+                                              SelectionChanged="UnusedModsGrid_SelectionChanged"
+                                              MouseDoubleClick="UnusedModsGrid_MouseDoubleClick">
                                         <DataGrid.Columns>
                                             <DataGridTextColumn Header="Mod" Binding="{Binding DisplayName, Mode=OneWay}" ElementStyle="{StaticResource CellText}" Width="1.6*"/>
                                             <DataGridTextColumn Header="Version" Binding="{Binding Version, Mode=OneWay}" ElementStyle="{StaticResource CellText}" Width="80"/>
@@ -528,7 +553,9 @@
                                            ToolTip="{Binding ModsSourceText}"
                                            Margin="4,0,4,6"/>
                                 <Grid Grid.Row="1">
-                                    <DataGrid ItemsSource="{Binding LoadedModRows}">
+                                    <DataGrid x:Name="LoadedModsGrid"
+                                              ItemsSource="{Binding LoadedModRows}"
+                                              MouseDoubleClick="LoadedModsGrid_MouseDoubleClick">
                                         <DataGrid.Columns>
                                             <DataGridTextColumn Header="Mod" Binding="{Binding Name, Mode=OneWay}" ElementStyle="{StaticResource CellText}" Width="1.5*"/>
                                             <DataGridTextColumn Header="Version" Binding="{Binding Version, Mode=OneWay}" ElementStyle="{StaticResource CellText}" Width="75"/>
@@ -585,9 +612,10 @@
                                         <TextBox Style="{StaticResource ScrollableTextBox}"
                                                  IsReadOnly="True"
                                                  Text="{Binding SelectedDiagnostic.Message, Mode=OneWay}"
-                                                 TextWrapping="Wrap"
+                                                 TextWrapping="NoWrap"
                                                  AcceptsReturn="True"
                                                  VerticalContentAlignment="Top"
+                                                 FontFamily="Consolas"
                                                  MinHeight="72"
                                                  MaxHeight="130"
                                                  Margin="0,6,0,0"/>

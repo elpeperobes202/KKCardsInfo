@@ -19,6 +19,7 @@ public sealed partial class MainViewModel : ObservableObject
 {
     private readonly IDialogService _dialogs;
     private readonly SettingsManager _settings;
+    private readonly IExplorerService _explorer = new WindowsExplorerService();
     private readonly RecycleBinFileRemover _fileRemover = new();
     private readonly ObservableCollection<CardItemViewModel> _cards = new();
     private readonly List<(string Path, string Message)> _cardErrors = new();
@@ -32,6 +33,8 @@ public sealed partial class MainViewModel : ObservableObject
 
     public ICollectionView CardsView { get; }
 
+    public event Action<IReadOnlyList<ModInfo>>? UnusedSelectionRequested;
+
     [ObservableProperty]
     private CardItemViewModel? _selectedCard;
 
@@ -40,6 +43,9 @@ public sealed partial class MainViewModel : ObservableObject
 
     [ObservableProperty]
     private string _selectedUnusedSummary = "No mods selected";
+
+    [ObservableProperty]
+    private string _unusedSelectionInfo = string.Empty;
 
     [ObservableProperty]
     private bool _showThumbnails = true;
@@ -54,10 +60,10 @@ public sealed partial class MainViewModel : ObservableObject
     private string _statusMessage = "Add cards or a folder to begin.";
 
     [ObservableProperty]
-    private string _summaryText = "0 cards · no mods loaded";
+    private string _summaryText = "0 cards/scenes · no mods loaded";
 
     [ObservableProperty]
-    private string _cardListHeader = "Cards (0)";
+    private string _cardListHeader = "Cards / Scenes (0)";
 
     [ObservableProperty]
     private double _progressValue;
@@ -201,6 +207,7 @@ public sealed partial class MainViewModel : ObservableObject
     partial void OnUnusedModsChanged(IReadOnlyList<ModInfo> value)
     {
         OnPropertyChanged(nameof(HasUnusedMods));
+        UnusedSelectionInfo = string.Empty;
         SetSelectedUnusedMods(Array.Empty<ModInfo>());
     }
 
@@ -213,11 +220,16 @@ public sealed partial class MainViewModel : ObservableObject
     public void SetSelectedUnusedMods(IEnumerable<ModInfo> mods)
     {
         _selectedUnusedMods = mods.ToList();
-        SelectedUnusedSummary = _selectedUnusedMods.Count == 0
-            ? "No mods selected"
-            : _selectedUnusedMods.Count == 1
-                ? "1 mod selected"
-                : $"{_selectedUnusedMods.Count} mods selected";
+        if (_selectedUnusedMods.Count == 0)
+        {
+            SelectedUnusedSummary = "No mods selected";
+        }
+        else
+        {
+            var totalBytes = _selectedUnusedMods.Sum(m => Math.Max(0, m.FileSizeBytes));
+            SelectedUnusedSummary =
+                $"{_selectedUnusedMods.Count} mod(s) selected · {CardItemViewModel.FormatSize(totalBytes)}";
+        }
         NotifyCleanupCanExecute();
     }
 
@@ -226,7 +238,12 @@ public sealed partial class MainViewModel : ObservableObject
         OnPropertyChanged(nameof(CanCleanupUnused));
         MoveSelectedUnusedCommand.NotifyCanExecuteChanged();
         DeleteSelectedUnusedCommand.NotifyCanExecuteChanged();
+        SelectAllUnusedCommand.NotifyCanExecuteChanged();
+        SelectUnusedExceptPossibleReferencesCommand.NotifyCanExecuteChanged();
     }
+
+    [RelayCommand]
+    private void OpenInfo() => _dialogs.ShowAbout();
 
     [RelayCommand]
     private void OpenSettings()
@@ -256,6 +273,33 @@ public sealed partial class MainViewModel : ObservableObject
         AppLog.Configure(_settings.Current.EnableLogging, _settings.Paths.LogPath);
         var mode = _settings.Current.HighPerformanceMode ? "High performance" : "Default";
         StatusMessage = $"Settings saved ({mode} mode). Performance changes apply to the next load or analysis.";
+    }
+
+    [RelayCommand]
+    private void OpenSelectedCardInExplorer() => RevealCard(SelectedCard);
+
+    public void RevealCard(CardItemViewModel? card)
+    {
+        if (card != null)
+            RevealPath(card.FilePath);
+    }
+
+    public void RevealPath(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+            return;
+        if (_explorer.RevealFile(path, out var error))
+        {
+            StatusMessage = $"Opened Explorer for '{Path.GetFileName(path)}'.";
+            return;
+        }
+
+        StatusMessage = $"Could not open Explorer for '{Path.GetFileName(path)}': {error}";
+        _dialogs.ShowLongText(
+            "Open in Explorer",
+            "Could not open File Explorer for the selected file.",
+            error ?? "Unknown error.",
+            isError: true);
     }
 
     [RelayCommand]
@@ -560,6 +604,62 @@ public sealed partial class MainViewModel : ObservableObject
         OnPropertyChanged(nameof(HasModsLoaded));
         ApplyReport(AnalysisReportBuilder.Build(_cards.Where(c => c.Card != null).Select(c => c.Card!).ToList(), null));
         StatusMessage = "Mods cleared. References are no longer checked.";
+    }
+
+    private bool CanSelectUnused() => !IsBusy && UnusedMods.Count > 0;
+
+    [RelayCommand(CanExecute = nameof(CanSelectUnused))]
+    private void SelectAllUnused()
+    {
+        if (!CanSelectUnused())
+            return;
+        var all = UnusedMods.ToList();
+        UnusedSelectionInfo = $"Selected all {all.Count} unused mod(s).";
+        StatusMessage = UnusedSelectionInfo;
+        UnusedSelectionRequested?.Invoke(all);
+    }
+
+    [RelayCommand(CanExecute = nameof(CanSelectUnused))]
+    private void SelectUnusedExceptPossibleReferences()
+    {
+        if (!CanSelectUnused())
+            return;
+
+        var possibleGuids = (_report?.PossibleReferences ?? Array.Empty<CardHeuristicMatch>())
+            .Select(p => p.Match.Guid.Trim())
+            .Where(g => g.Length > 0)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        var excluded = UnusedMods
+            .Where(m => possibleGuids.Contains(m.Guid.Trim()))
+            .ToList();
+        var selected = UnusedMods
+            .Where(m => !possibleGuids.Contains(m.Guid.Trim()))
+            .ToList();
+
+        if (excluded.Count == 0)
+        {
+            var reason = possibleGuids.Count == 0
+                ? "No Possible references are currently listed."
+                : "None of the mods listed under Possible references appear in Unused mods.";
+            UnusedSelectionInfo = $"{reason} Selected all {selected.Count} unused mod(s).";
+            StatusMessage = UnusedSelectionInfo;
+            UnusedSelectionRequested?.Invoke(selected);
+            _dialogs.ShowInfo("Unused mods", UnusedSelectionInfo);
+            return;
+        }
+
+        var names = string.Join(", ", excluded.Take(10).Select(m =>
+            string.IsNullOrWhiteSpace(m.Version) ? m.DisplayName : $"{m.DisplayName} v{m.Version}"));
+        if (excluded.Count > 10)
+            names += $", ... (+{excluded.Count - 10} more)";
+        UnusedSelectionInfo =
+            $"Selected {selected.Count} of {UnusedMods.Count} unused mod(s); excluded {excluded.Count} Possible-reference mod(s): {names}.";
+        StatusMessage = UnusedSelectionInfo;
+        UnusedSelectionRequested?.Invoke(selected);
+        _dialogs.ShowInfo(
+            "Unused mods",
+            $"Selected {selected.Count} of {UnusedMods.Count} unused mod(s).\n\nExcluded {excluded.Count} Possible-reference mod(s):\n{names}");
     }
 
     [RelayCommand(CanExecute = nameof(CanCleanupUnused))]
@@ -911,8 +1011,6 @@ public sealed partial class MainViewModel : ObservableObject
         structuralEta.Reset(Math.Max(1, cards.Count), startTime);
         var scanEta = new EtaEstimator();
         var scanStarted = false;
-        var scanTotal = Math.Max(1L, cards.Sum(c =>
-            Math.Max(1L, c.FileSizeBytes - Math.Min(c.PayloadOffset, c.FileSizeBytes))));
 
         var progress = new Progress<AnalysisProgress>(p =>
         {
@@ -921,24 +1019,19 @@ public sealed partial class MainViewModel : ObservableObject
 
             var now = _operationStopwatch.Elapsed.TotalSeconds;
             TimeSpan? eta;
-            if (runHeuristic && p.Processed > cards.Count)
+            if (runHeuristic && p.TotalWork > 0)
             {
                 if (!scanStarted)
                 {
-                    scanEta.Reset(p.TotalWork > 0 ? p.TotalWork : scanTotal, now);
+                    scanEta.Reset(p.TotalWork, now, p.CompletedWork);
                     scanStarted = true;
                 }
 
-                eta = scanEta.Update(p.CompletedWork > 0 ? p.CompletedWork : 0, now);
+                eta = scanEta.Update(p.CompletedWork, now);
             }
             else
             {
                 eta = structuralEta.Update(p.Processed, now);
-                if (runHeuristic && p.Processed >= cards.Count && !scanStarted)
-                {
-                    scanEta.Reset(scanTotal, now);
-                    scanStarted = true;
-                }
             }
 
             ReportProgress(p.Processed, p.Total, p.Stage, eta);
@@ -1108,7 +1201,8 @@ public sealed partial class MainViewModel : ObservableObject
                     status,
                     m.Games.Count == 0 ? "Any game" : string.Join(", ", m.Games),
                     m.RelativePath,
-                    note);
+                    note,
+                    m.FilePath);
             })
             .ToList();
     }
@@ -1158,7 +1252,7 @@ public sealed partial class MainViewModel : ObservableObject
     {
         var loadedCount = _cards.Count(c => c.Card != null);
         var failedCount = _cards.Count - loadedCount;
-        var cardPart = loadedCount == 1 ? "1 card" : $"{loadedCount} cards";
+        var cardPart = loadedCount == 1 ? "1 card/scene" : $"{loadedCount} cards/scenes";
         if (failedCount > 0)
             cardPart += $" · {failedCount} failed";
         string modPart;
@@ -1185,20 +1279,20 @@ public sealed partial class MainViewModel : ObservableObject
         var total = _cards.Count;
         if (total == 0)
         {
-            CardListHeader = "Cards (0)";
+            CardListHeader = "Cards / Scenes (0)";
             return;
         }
 
         if (string.IsNullOrWhiteSpace(SearchText))
         {
-            CardListHeader = $"Cards ({total})";
+            CardListHeader = $"Cards / Scenes ({total})";
             return;
         }
 
         var visible = 0;
         foreach (var _ in CardsView)
             visible++;
-        CardListHeader = $"Cards ({visible} of {total})";
+        CardListHeader = $"Cards / Scenes ({visible} of {total})";
     }
 
     private void OnCardsChanged()

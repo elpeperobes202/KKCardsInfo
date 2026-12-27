@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Text;
+using KKCardsInfo.Core.Common;
 using KKCardsInfo.Core.ExtData;
 using KKCardsInfo.Core.Studio;
 
@@ -24,6 +25,7 @@ internal sealed class CharacterPayload
     public KkExParseResult Ext { get; init; } = new();
     public List<ModReference> References { get; init; } = new();
     public List<PluginInfo> OtherPlugins { get; init; } = new();
+    public List<FileByteRange> ScanSkipRanges { get; init; } = new();
     public List<string> Warnings { get; init; } = new();
 }
 
@@ -205,6 +207,7 @@ public static class CardReader
             EmbeddedCharacterCount = 0,
             References = payload.References,
             OtherPlugins = payload.OtherPlugins,
+            HeuristicSkipRanges = payload.ScanSkipRanges,
             FormatVersion = payload.FormatVersion,
             Warnings = warnings
         };
@@ -266,8 +269,10 @@ public static class CardReader
 
         var references = new List<ModReference>();
         var otherPlugins = new List<PluginInfo>();
+        var scanSkipRanges = new List<FileByteRange>();
         if (sceneExt != null)
         {
+            scanSkipRanges.AddRange(sceneExt.ScanSkipRanges);
             warnings.AddRange(sceneExt.Warnings);
             var sceneRefs = UniversalAutoResolverData.ExtractScene(sceneExt);
             references.AddRange(sceneRefs.References);
@@ -326,6 +331,7 @@ public static class CardReader
                 references.AddRange(charPayload.References);
                 warnings.AddRange(charPayload.Warnings.Select(w => $"Embedded character #{number}: {w}"));
                 otherPlugins.AddRange(charPayload.OtherPlugins);
+                scanSkipRanges.AddRange(charPayload.ScanSkipRanges);
             }
             catch (Exception ex) when (ex is not OutOfMemoryException and not OperationCanceledException)
             {
@@ -354,6 +360,7 @@ public static class CardReader
             EmbeddedCharacterCount = embeddedCharacters,
             References = references,
             OtherPlugins = distinctPlugins,
+            HeuristicSkipRanges = scanSkipRanges,
             FormatVersion = version,
             Warnings = warnings
         };
@@ -516,10 +523,19 @@ public static class CardReader
         var blocks = ParseBlockIndex(indexBlob);
 
         var payloadLength = ReadInt64(stream);
-        if (payloadLength < 0 || payloadLength > fileLength - stream.Position)
-            throw new CardFormatException("Invalid character payload length.");
         var payloadStart = stream.Position;
-        var payloadEnd = payloadStart + payloadLength;
+        if (payloadLength < 0)
+            throw new CardFormatException($"Invalid character payload length {payloadLength} at offset {payloadStart}.");
+        var availablePayload = fileLength - payloadStart;
+        var payloadTruncated = payloadLength > availablePayload;
+        var actualPayloadLength = Math.Min(payloadLength, availablePayload);
+        var payloadEnd = payloadStart + actualPayloadLength;
+        if (payloadTruncated)
+        {
+            var missing = payloadLength - availablePayload;
+            var subject = embedded ? "Embedded character data" : "Character file";
+            warnings.Add($"{subject} is truncated: payload declares {payloadLength} byte(s) but only {availablePayload} byte(s) are present ({missing} byte(s) missing). Recovered references from complete blocks; results may be incomplete.");
+        }
 
         var ext = new KkExParseResult();
 
@@ -528,18 +544,27 @@ public static class CardReader
         {
             ValidateBlock(payloadStart, payloadLength, kkexBlock, kkexBlock.Name);
             var kkexStart = payloadStart + kkexBlock.Position;
-            var available = Math.Min(kkexBlock.Size, fileLength - kkexStart);
-            var parsed = KkExParser.ParseStream(
-                stream,
-                kkexStart,
-                kkexBlock.Size,
-                available,
-                allowTruncated: false,
-                needsFullData: UniversalAutoResolverData.IsUarId);
-            MergeExt(ext, parsed);
+            var availableInPayload = Math.Max(0, payloadEnd - kkexStart);
+            var kkexAvailable = Math.Min(kkexBlock.Size, availableInPayload);
+            if (kkexAvailable > 0)
+            {
+                var kkexTruncated = kkexAvailable < kkexBlock.Size;
+                var parsed = KkExParser.ParseStream(
+                    stream,
+                    kkexStart,
+                    kkexBlock.Size,
+                    kkexAvailable,
+                    allowTruncated: kkexTruncated,
+                    needsFullData: UniversalAutoResolverData.IsUarId);
+                MergeExt(ext, parsed);
+            }
+            else
+            {
+                warnings.Add("Character extended data (KKEx) is missing because the file ended before that block.");
+            }
         }
 
-        if (allowLegacyTrailing && payloadEnd < fileLength)
+        if (allowLegacyTrailing && !payloadTruncated && payloadEnd < fileLength)
         {
             var legacy = TryParseLegacyKkEx(stream, payloadEnd, fileLength);
             if (legacy != null)
@@ -554,10 +579,10 @@ public static class CardReader
             {
                 try
                 {
-                    var blockBytes = ReadBlock(stream, payloadStart, payloadLength, parameterBlock);
+                    var blockBytes = ReadBlock(stream, payloadStart, actualPayloadLength, parameterBlock);
                     name = TryExtractCharacterName(blockBytes, warnings);
                 }
-                catch (Exception ex) when (ex is CardFormatException or MessagePackFormatException or InvalidDataException)
+                catch (Exception ex) when (ex is CardFormatException or MessagePackFormatException or InvalidDataException or EndOfStreamException or IOException)
                 {
                     warnings.Add($"Could not read the Parameter block: {ex.Message}");
                 }
@@ -588,6 +613,7 @@ public static class CardReader
             Ext = ext,
             References = references,
             OtherPlugins = otherPlugins,
+            ScanSkipRanges = ext.ScanSkipRanges.ToList(),
             Warnings = warnings
         };
     }
@@ -671,6 +697,7 @@ public static class CardReader
                 target.Plugins[pair.Key] = pair.Value;
         }
         target.Warnings.AddRange(source.Warnings);
+        target.ScanSkipRanges.AddRange(source.ScanSkipRanges);
     }
 
     private static string? TryExtractCharacterName(byte[] block, List<string> warnings)

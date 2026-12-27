@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using KKCardsInfo.Core.Common;
 
 namespace KKCardsInfo.Core.ExtData;
 
@@ -17,6 +18,7 @@ public sealed class KkExParseResult
 {
     public Dictionary<string, PluginEntry> Plugins { get; } = new(StringComparer.OrdinalIgnoreCase);
     public List<string> Warnings { get; } = new();
+    public List<FileByteRange> ScanSkipRanges { get; } = new();
     public bool WasTruncated { get; internal set; }
     public bool RootMapRecognized { get; internal set; }
 }
@@ -64,6 +66,8 @@ public static class KkExParser
 
         return result;
     }
+
+    private const long MinSkippedBinaryRange = 64 * 1024;
 
     public static KkExParseResult ParseStream(
         Stream stream,
@@ -130,7 +134,14 @@ public static class KkExParser
                 }
 
                 var parseData = needsFullData == null || needsFullData(id);
-                var entry = ParsePluginStream(reader, id, parseData, result.Warnings);
+                var entry = ParsePluginStream(
+                    reader,
+                    id,
+                    parseData,
+                    result.Warnings,
+                    parseData ? null : result.ScanSkipRanges,
+                    offset,
+                    cancellationToken);
                 if (entry != null)
                     result.Plugins[id] = entry;
             }
@@ -154,8 +165,21 @@ public static class KkExParser
         MessagePackStreamReader reader,
         string id,
         bool parseData,
-        List<string> warnings)
+        List<string> warnings,
+        List<FileByteRange>? skipRanges,
+        long blockOffset,
+        CancellationToken cancellationToken)
     {
+        Action<long, long>? onBinary = null;
+        if (!parseData && skipRanges != null)
+        {
+            onBinary = (relativeStart, length) =>
+            {
+                if (length >= MinSkippedBinaryRange)
+                    skipRanges.Add(new FileByteRange(blockOffset + relativeStart, length));
+            };
+        }
+
         var version = 0;
         var data = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
         var token = reader.ReadHeader();
@@ -167,6 +191,7 @@ public static class KkExParser
         {
             for (var i = 0L; i < token.Count; i++)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 if (i == 0)
                 {
                     var value = reader.ReadValue(0);
@@ -182,12 +207,12 @@ public static class KkExParser
                     }
                     else
                     {
-                        reader.SkipValue(0);
+                        reader.SkipValue(0, onBinary);
                     }
                 }
                 else
                 {
-                    reader.SkipValue(0);
+                    reader.SkipValue(0, onBinary);
                 }
             }
 
@@ -198,6 +223,7 @@ public static class KkExParser
         {
             for (var i = 0L; i < token.Count; i++)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 var key = reader.ReadValue(0);
                 var keyName = key as string ?? Convert.ToString(key, CultureInfo.InvariantCulture);
                 if (keyName == "0" || string.Equals(keyName, "version", StringComparison.OrdinalIgnoreCase))
@@ -215,18 +241,20 @@ public static class KkExParser
                     }
                     else
                     {
-                        reader.SkipValue(0);
+                        reader.SkipValue(0, onBinary);
                     }
                 }
                 else
                 {
-                    reader.SkipValue(0);
+                    reader.SkipValue(0, onBinary);
                 }
             }
 
             return new PluginEntry { Id = id, Version = version, Data = data };
         }
 
+        if (!parseData && token.Kind == MpTokenKind.Bin && token.Count >= MinSkippedBinaryRange && skipRanges != null)
+            skipRanges.Add(new FileByteRange(blockOffset + reader.Position, token.Count));
         reader.SkipPayload(token);
         warnings.Add($"Plugin '{id}' has an unexpected extended data payload.");
         return new PluginEntry { Id = id, Version = 0, DataValid = false };

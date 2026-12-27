@@ -28,5 +28,12 @@ public partial class LongTextDialog : Window
         }
     }
 
+    private void WrapCheck_Changed(object sender, RoutedEventArgs e)
+    {
+        BodyTextBox.TextWrapping = WrapCheck.IsChecked == true
+            ? TextWrapping.Wrap
+            : TextWrapping.NoWrap;
+    }
+
     private void Close_Click(object sender, RoutedEventArgs e) => Close();
 }

@@ -18,9 +18,11 @@ public interface IDialogService
     string[]? PickCardFiles();
     string? PickFolder(string title);
     bool Confirm(string title, string message);
+    void ShowInfo(string title, string message);
     ModFolderLoadAction AskModFolderAction(string newFolder);
     void ShowLongText(string title, string heading, string message, bool isError = false);
     AppSettings? ShowSettings(AppSettings current, string settingsPath, string logPath, bool usingFallback);
+    void ShowAbout();
 }
 
 public sealed class WpfDialogService : IDialogService
@@ -66,6 +68,9 @@ public sealed class WpfDialogService : IDialogService
     public bool Confirm(string title, string message) =>
         MessageBox.Show(message, title, MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes;
 
+    public void ShowInfo(string title, string message) =>
+        MessageBox.Show(message, title, MessageBoxButton.OK, MessageBoxImage.Information);
+
     public ModFolderLoadAction AskModFolderAction(string newFolder)
     {
         var message =
@@ -97,5 +102,13 @@ public sealed class WpfDialogService : IDialogService
         if (Application.Current?.MainWindow is { IsLoaded: true } owner && !ReferenceEquals(owner, dialog))
             dialog.Owner = owner;
         return dialog.ShowDialog() == true ? dialog.Result : null;
+    }
+
+    public void ShowAbout()
+    {
+        var dialog = new InfoWindow();
+        if (Application.Current?.MainWindow is { IsLoaded: true } owner && !ReferenceEquals(owner, dialog))
+            dialog.Owner = owner;
+        dialog.ShowDialog();
     }
 }

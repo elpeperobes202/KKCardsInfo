@@ -1,3 +1,5 @@
+using KKCardsInfo.Core.Common;
+
 namespace KKCardsInfo.Core.Cards;
 
 public enum CardType
@@ -63,6 +65,7 @@ public sealed class CardInfo
     public int EmbeddedCharacterCount { get; init; }
     public IReadOnlyList<ModReference> References { get; init; } = Array.Empty<ModReference>();
     public IReadOnlyList<PluginInfo> OtherPlugins { get; init; } = Array.Empty<PluginInfo>();
+    public IReadOnlyList<FileByteRange> HeuristicSkipRanges { get; init; } = Array.Empty<FileByteRange>();
     public string? FormatVersion { get; init; }
     public IReadOnlyList<string> Warnings { get; init; } = Array.Empty<string>();
 

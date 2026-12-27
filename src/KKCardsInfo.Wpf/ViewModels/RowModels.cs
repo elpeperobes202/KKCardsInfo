@@ -32,7 +32,8 @@ public sealed record LoadedModRow(
     string Status,
     string Games,
     string File,
-    string Note);
+    string Note,
+    string FilePath = "");
 
 public sealed record DiagnosticRow(
     string Severity,

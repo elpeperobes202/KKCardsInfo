@@ -14,11 +14,11 @@ public sealed class EtaEstimator
         _windowSize = windowSize;
     }
 
-    public void Reset(double totalWork, double startTimeSeconds)
+    public void Reset(double totalWork, double startTimeSeconds, double initialWork = 0)
     {
         _samples.Clear();
         _totalWork = Math.Max(0, totalWork);
-        _samples.Enqueue((startTimeSeconds, 0));
+        _samples.Enqueue((startTimeSeconds, Math.Clamp(initialWork, 0, Math.Max(0, totalWork))));
         _started = true;
     }
 

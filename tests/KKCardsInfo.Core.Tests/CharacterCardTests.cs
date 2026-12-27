@@ -132,6 +132,34 @@ public class CharacterCardTests
     }
 
     [Fact]
+    public void Truncated_character_payload_recovers_references_and_name_with_clear_warning()
+    {
+        var ext = Synthetic.ExtBlob(
+            (Synthetic.UarId, Synthetic.CharacterUarPluginData(
+                Synthetic.ResolveBlob("com.example.truncated", name: "Truncated Mod"))),
+            ("com.example.big", Synthetic.PluginData(1, ("Blob", new byte[4096]))));
+        var full = Synthetic.BuildCharacterCard(name: "Truncated Char", extBlob: ext);
+        var truncated = full.AsSpan(0, full.Length - 500).ToArray();
+        var path = Synthetic.WriteTempFile(truncated);
+        try
+        {
+            var outcome = CardReader.ReadFile(path);
+            Assert.True(outcome.Success, string.Join("; ", outcome.Errors));
+            var card = outcome.Card!;
+            Assert.Equal("Truncated Char", card.CardName);
+            Assert.Equal("com.example.truncated", Assert.Single(card.References).Guid);
+            Assert.Contains(card.Warnings, w =>
+                w.Contains("Character file is truncated", StringComparison.Ordinal) &&
+                w.Contains("missing", StringComparison.OrdinalIgnoreCase) &&
+                w.Contains("results may be incomplete", StringComparison.OrdinalIgnoreCase));
+        }
+        finally
+        {
+            Synthetic.CleanupTempFile(path);
+        }
+    }
+
+    [Fact]
     public void Reads_legacy_trailing_kkex_when_no_kkex_block_exists()
     {
         var ext = Synthetic.ExtBlob((Synthetic.UarId, Synthetic.CharacterUarPluginData(

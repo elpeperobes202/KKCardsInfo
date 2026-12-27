@@ -9,6 +9,7 @@
             </ResourceDictionary.MergedDictionaries>
             <BooleanToVisibilityConverter x:Key="BoolToVisibility"/>
             <converters:InverseBoolToVisibilityConverter x:Key="InverseBoolToVisibility"/>
+            <converters:StringEmptyToVisibilityConverter x:Key="EmptyStringToVisibility"/>
         </ResourceDictionary>
     </Application.Resources>
 </Application>

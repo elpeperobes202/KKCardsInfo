@@ -1,5 +1,7 @@
 using System.Text;
 using KKCardsInfo.Core.Analysis;
+using KKCardsInfo.Core.Common;
+using KKCardsInfo.Core.Tests.Fixtures;
 using Xunit;
 
 namespace KKCardsInfo.Core.Tests;
@@ -72,6 +74,39 @@ public class GuidPatternScannerTests
 
         Assert.Equal(2, counts["RandomPlay"]);
         Assert.Equal(1, counts["com.example.mod"]);
+    }
+
+    [Fact]
+    public void File_scanner_parallel_chunks_agree_with_stream_scanner_and_respect_skip_ranges()
+    {
+        const string visibleGuid = "com.example.visible";
+        const string hiddenGuid = "com.example.hidden";
+        var data = Encoding.UTF8.GetBytes($"prefix {visibleGuid} suffix {hiddenGuid} end");
+        var path = Synthetic.WriteTempFile(data, "scan.bin");
+        try
+        {
+            var scanner = new GuidPatternScanner(new[] { visibleGuid, hiddenGuid });
+            var streamCounts = scanner.Scan(new MemoryStream(data), 0, data.Length, chunkSize: 7);
+            Assert.Equal(1, streamCounts[visibleGuid]);
+            Assert.Equal(1, streamCounts[hiddenGuid]);
+
+            var hiddenStart = data.AsSpan().IndexOf(Encoding.UTF8.GetBytes(hiddenGuid));
+            var fileCounts = scanner.ScanFile(
+                path,
+                0,
+                data.Length,
+                new[] { new FileByteRange(hiddenStart, hiddenGuid.Length) },
+                maxDegreeOfParallelism: 4,
+                chunkSize: 8,
+                CancellationToken.None);
+
+            Assert.Equal(1, fileCounts[visibleGuid]);
+            Assert.False(fileCounts.ContainsKey(hiddenGuid));
+        }
+        finally
+        {
+            Synthetic.CleanupTempFile(path);
+        }
     }
 
     [Fact]

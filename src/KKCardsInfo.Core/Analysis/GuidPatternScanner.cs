@@ -1,3 +1,5 @@
+using KKCardsInfo.Core.Common;
+using Microsoft.Win32.SafeHandles;
 using System.Buffers;
 using System.Text;
 
@@ -172,141 +174,335 @@ public sealed class GuidPatternScanner
             throw new ArgumentOutOfRangeException(nameof(chunkSize));
 
         var matchCounts = new int[_canonicalGuids.Length];
-        var buffer = ArrayPool<byte>.Shared.Rent(chunkSize);
-        var ringSize = _maxPatternLength + 2;
-        var ring = ringSize > 0 ? new byte[ringSize] : Array.Empty<byte>();
-        var pendingIds = new List<int>(4);
-        var pendingLeftOk = new List<bool>(4);
-        try
-        {
-            stream.Position = start;
-            long position = start;
-            var state = 0;
-            var localIndex = 0L;
-            var byteMap = _byteMap;
-            var tokenMap = _tokenMap;
-            var outputs = _outputs;
-            var fail = _fail;
-            var lengths = _patternLengths;
+        var chunks = BuildChunks(BuildAllowedRanges(start, end, null), chunkSize);
+        var maxLen = _maxPatternLength;
 
-            while (position < end)
+        foreach (var (ownedStart, ownedEnd) in chunks)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var windowStart = Math.Max(start, ownedStart - maxLen);
+            var windowEnd = Math.Min(end, ownedEnd + maxLen);
+            var windowLength = checked((int)(windowEnd - windowStart));
+            var buffer = ArrayPool<byte>.Shared.Rent(Math.Max(1, windowLength));
+            try
+            {
+                ReadExactly(stream, buffer, windowLength, windowStart);
+                ScanChunk(buffer, windowLength, windowStart, ownedStart, ownedEnd, start, end, matchCounts);
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(buffer);
+            }
+        }
+
+        return ToResult(matchCounts);
+    }
+
+    internal Dictionary<string, int> ScanFile(
+        string path,
+        long start,
+        long end,
+        IReadOnlyList<FileByteRange>? skipRanges,
+        int maxDegreeOfParallelism,
+        int chunkSize,
+        CancellationToken cancellationToken,
+        Action<long>? onBytesScanned = null)
+    {
+        var counts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        if (_canonicalGuids.Length == 0 || end <= start)
+            return counts;
+        if (chunkSize < 1)
+            throw new ArgumentOutOfRangeException(nameof(chunkSize));
+
+        var allowed = BuildAllowedRanges(start, end, skipRanges);
+        var chunks = BuildChunks(allowed, chunkSize);
+        if (chunks.Count == 0)
+            return counts;
+
+        using var stream = new FileStream(
+            path,
+            FileMode.Open,
+            FileAccess.Read,
+            FileShare.Read,
+            64 * 1024,
+            FileOptions.RandomAccess);
+        var handle = stream.SafeFileHandle;
+        var matchCounts = new int[_canonicalGuids.Length];
+        var maxLen = _maxPatternLength;
+        var degree = Math.Min(Math.Max(1, maxDegreeOfParallelism), chunks.Count);
+
+        if (degree <= 1)
+        {
+            foreach (var (ownedStart, ownedEnd) in chunks)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var toRead = (int)Math.Min(chunkSize, end - position);
-                var read = stream.Read(buffer, 0, toRead);
-                if (read <= 0)
-                    break;
-
-                if (_useDense)
-                {
-                    var transitions = _transitions!;
-                    for (var i = 0; i < read; i++)
-                    {
-                        var raw = buffer[i];
-                        if (pendingIds.Count > 0)
-                        {
-                            if (tokenMap[raw] == 0)
-                            {
-                                for (var k = 0; k < pendingIds.Count; k++)
-                                {
-                                    if (pendingLeftOk[k])
-                                        matchCounts[pendingIds[k]]++;
-                                }
-                            }
-                            pendingIds.Clear();
-                            pendingLeftOk.Clear();
-                        }
-
-                        ring[localIndex % ringSize] = raw;
-                        state = transitions[(state << 8) + byteMap[raw]];
-                        var matched = outputs[state];
-                        if (matched.Length > 0)
-                        {
-                            for (var j = 0; j < matched.Length; j++)
-                            {
-                                var id = matched[j];
-                                var startLocal = localIndex - lengths[id] + 1;
-                                var leftOk = true;
-                                if (startLocal > 0)
-                                    leftOk = tokenMap[ring[(startLocal - 1) % ringSize]] == 0;
-                                pendingIds.Add(id);
-                                pendingLeftOk.Add(leftOk);
-                            }
-                        }
-
-                        localIndex++;
-                    }
-                }
-                else
-                {
-                    var sparseNext = _sparseNext!;
-                    for (var i = 0; i < read; i++)
-                    {
-                        var raw = buffer[i];
-                        if (pendingIds.Count > 0)
-                        {
-                            if (tokenMap[raw] == 0)
-                            {
-                                for (var k = 0; k < pendingIds.Count; k++)
-                                {
-                                    if (pendingLeftOk[k])
-                                        matchCounts[pendingIds[k]]++;
-                                }
-                            }
-                            pendingIds.Clear();
-                            pendingLeftOk.Clear();
-                        }
-
-                        ring[localIndex % ringSize] = raw;
-                        var b = byteMap[raw];
-                        while (state != 0 && !sparseNext[state].ContainsKey(b))
-                            state = fail[state];
-                        if (sparseNext[state].TryGetValue(b, out var next))
-                            state = next;
-
-                        var matched = outputs[state];
-                        if (matched.Length > 0)
-                        {
-                            for (var j = 0; j < matched.Length; j++)
-                            {
-                                var id = matched[j];
-                                var startLocal = localIndex - lengths[id] + 1;
-                                var leftOk = true;
-                                if (startLocal > 0)
-                                    leftOk = tokenMap[ring[(startLocal - 1) % ringSize]] == 0;
-                                pendingIds.Add(id);
-                                pendingLeftOk.Add(leftOk);
-                            }
-                        }
-
-                        localIndex++;
-                    }
-                }
-
-                position += read;
+                ScanFileChunk(handle, ownedStart, ownedEnd, start, end, maxLen, matchCounts);
+                onBytesScanned?.Invoke(ownedEnd - ownedStart);
             }
+        }
+        else
+        {
+            var chunkCounts = new int[chunks.Count][];
+            Parallel.For(
+                0,
+                chunks.Count,
+                new ParallelOptions
+                {
+                    MaxDegreeOfParallelism = degree,
+                    CancellationToken = cancellationToken
+                },
+                index =>
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var (ownedStart, ownedEnd) = chunks[index];
+                    var localCounts = new int[_canonicalGuids.Length];
+                    ScanFileChunk(handle, ownedStart, ownedEnd, start, end, maxLen, localCounts);
+                    chunkCounts[index] = localCounts;
+                    onBytesScanned?.Invoke(ownedEnd - ownedStart);
+                });
 
-            if (pendingIds.Count > 0)
+            for (var i = 0; i < chunkCounts.Length; i++)
             {
-                for (var k = 0; k < pendingIds.Count; k++)
-                {
-                    if (pendingLeftOk[k])
-                        matchCounts[pendingIds[k]]++;
-                }
+                var local = chunkCounts[i];
+                if (local == null)
+                    continue;
+                for (var p = 0; p < matchCounts.Length; p++)
+                    matchCounts[p] += local[p];
             }
+        }
+
+        return ToResult(matchCounts);
+    }
+
+    internal static long GetScannableByteCount(long start, long end, IReadOnlyList<FileByteRange>? skipRanges)
+    {
+        if (end <= start)
+            return 0;
+        var allowed = BuildAllowedRanges(start, end, skipRanges);
+        long total = 0;
+        foreach (var (s, e) in allowed)
+            total += e - s;
+        return total;
+    }
+
+    private void ScanFileChunk(
+        SafeFileHandle handle,
+        long ownedStart,
+        long ownedEnd,
+        long overallStart,
+        long overallEnd,
+        int maxLen,
+        int[] counts)
+    {
+        var windowStart = Math.Max(overallStart, ownedStart - maxLen);
+        var windowEnd = Math.Min(overallEnd, ownedEnd + maxLen);
+        var windowLength = checked((int)(windowEnd - windowStart));
+        var buffer = ArrayPool<byte>.Shared.Rent(Math.Max(1, windowLength));
+        try
+        {
+            ReadExactly(handle, buffer, windowLength, windowStart);
+            ScanChunk(buffer, windowLength, windowStart, ownedStart, ownedEnd, overallStart, overallEnd, counts);
         }
         finally
         {
             ArrayPool<byte>.Shared.Return(buffer);
         }
+    }
 
+    private void ScanChunk(
+        byte[] buffer,
+        int windowLength,
+        long windowStart,
+        long ownedStart,
+        long ownedEnd,
+        long overallStart,
+        long overallEnd,
+        int[] counts)
+    {
+        var state = 0;
+        var outputs = _outputs;
+        var byteMap = _byteMap;
+
+        if (_useDense)
+        {
+            var transitions = _transitions!;
+            for (var i = 0; i < windowLength; i++)
+            {
+                state = transitions[(state << 8) + byteMap[buffer[i]]];
+                var matched = outputs[state];
+                if (matched.Length == 0)
+                    continue;
+                var matchEndAbs = windowStart + i;
+                for (var j = 0; j < matched.Length; j++)
+                    AcceptMatch(buffer, windowLength, windowStart, ownedStart, ownedEnd, overallStart, overallEnd, counts, matched[j], matchEndAbs);
+            }
+        }
+        else
+        {
+            var sparseNext = _sparseNext!;
+            var fail = _fail;
+            for (var i = 0; i < windowLength; i++)
+            {
+                var b = byteMap[buffer[i]];
+                while (state != 0 && !sparseNext[state].ContainsKey(b))
+                    state = fail[state];
+                if (sparseNext[state].TryGetValue(b, out var next))
+                    state = next;
+
+                var matched = outputs[state];
+                if (matched.Length == 0)
+                    continue;
+                var matchEndAbs = windowStart + i;
+                for (var j = 0; j < matched.Length; j++)
+                    AcceptMatch(buffer, windowLength, windowStart, ownedStart, ownedEnd, overallStart, overallEnd, counts, matched[j], matchEndAbs);
+            }
+        }
+    }
+
+    private void AcceptMatch(
+        byte[] buffer,
+        int windowLength,
+        long windowStart,
+        long ownedStart,
+        long ownedEnd,
+        long overallStart,
+        long overallEnd,
+        int[] counts,
+        int id,
+        long matchEndAbs)
+    {
+        var length = _patternLengths[id];
+        var matchStartAbs = matchEndAbs - length + 1;
+        if (matchStartAbs < ownedStart || matchStartAbs >= ownedEnd)
+            return;
+        if (matchStartAbs < overallStart || matchStartAbs + length > overallEnd)
+            return;
+
+        if (matchStartAbs > overallStart)
+        {
+            var leftIndex = (int)(matchStartAbs - 1 - windowStart);
+            if (leftIndex < 0 || leftIndex >= windowLength)
+                return;
+            if (_tokenMap[buffer[leftIndex]] != 0)
+                return;
+        }
+
+        var rightAbs = matchStartAbs + length;
+        if (rightAbs < overallEnd)
+        {
+            var rightIndex = (int)(rightAbs - windowStart);
+            if (rightIndex < 0 || rightIndex >= windowLength)
+                return;
+            if (_tokenMap[buffer[rightIndex]] != 0)
+                return;
+        }
+
+        counts[id]++;
+    }
+
+    private Dictionary<string, int> ToResult(int[] matchCounts)
+    {
+        var counts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         for (var i = 0; i < matchCounts.Length; i++)
         {
             if (matchCounts[i] > 0)
                 counts[_canonicalGuids[i]] = matchCounts[i];
         }
-
         return counts;
+    }
+
+    private static List<(long Start, long End)> BuildAllowedRanges(
+        long start,
+        long end,
+        IReadOnlyList<FileByteRange>? skipRanges)
+    {
+        if (skipRanges == null || skipRanges.Count == 0)
+            return new List<(long Start, long End)> { (start, end) };
+
+        var clamped = new List<(long Start, long End)>();
+        foreach (var range in skipRanges)
+        {
+            if (range.Length <= 0)
+                continue;
+            var s = Math.Max(start, range.Start);
+            var e = Math.Min(end, range.End);
+            if (e > s)
+                clamped.Add((s, e));
+        }
+
+        if (clamped.Count == 0)
+            return new List<(long Start, long End)> { (start, end) };
+
+        clamped.Sort((a, b) => a.Start.CompareTo(b.Start));
+        var merged = new List<(long Start, long End)>();
+        foreach (var range in clamped)
+        {
+            if (merged.Count > 0 && range.Start <= merged[^1].End)
+            {
+                var last = merged[^1];
+                if (range.End > last.End)
+                    merged[^1] = (last.Start, range.End);
+            }
+            else
+            {
+                merged.Add(range);
+            }
+        }
+
+        var allowed = new List<(long Start, long End)>();
+        var position = start;
+        foreach (var skipped in merged)
+        {
+            if (skipped.Start > position)
+                allowed.Add((position, Math.Min(skipped.Start, end)));
+            position = Math.Max(position, skipped.End);
+            if (position >= end)
+                break;
+        }
+        if (position < end)
+            allowed.Add((position, end));
+        return allowed;
+    }
+
+    private static List<(long Start, long End)> BuildChunks(IReadOnlyList<(long Start, long End)> allowed, int chunkSize)
+    {
+        var chunks = new List<(long Start, long End)>();
+        foreach (var (rangeStart, rangeEnd) in allowed)
+        {
+            var position = rangeStart;
+            while (position < rangeEnd)
+            {
+                var next = Math.Min(rangeEnd, position + chunkSize);
+                chunks.Add((position, next));
+                position = next;
+            }
+        }
+        return chunks;
+    }
+
+    private static void ReadExactly(Stream stream, byte[] buffer, int count, long offset)
+    {
+        stream.Position = offset;
+        var read = 0;
+        while (read < count)
+        {
+            var n = stream.Read(buffer, read, count - read);
+            if (n <= 0)
+                throw new EndOfStreamException("Unexpected end of card data while scanning.");
+            read += n;
+        }
+    }
+
+    private static void ReadExactly(SafeFileHandle handle, byte[] buffer, int count, long offset)
+    {
+        var read = 0;
+        while (read < count)
+        {
+            var n = RandomAccess.Read(handle, buffer.AsSpan(read, count - read), offset + read);
+            if (n <= 0)
+                throw new EndOfStreamException("Unexpected end of card data while scanning.");
+            read += n;
+        }
     }
 
     public string? GetOriginalGuid(string normalizedOrOriginal)
