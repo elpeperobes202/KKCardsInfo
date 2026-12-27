@@ -4,7 +4,7 @@ A Windows desktop app that shows which Sideloader mods (zipmods) your Koikatsu a
  
 > Koikatsu Sunshine support has had limited testing with real cards.
  
-<!-- Add a screenshot here -->
+![preview](previewImage.png)
  
 ## Requirements
  
