@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Text;
 
 namespace KKCardsInfo.Core.Analysis;
@@ -11,22 +12,28 @@ public sealed class GuidPatternScanner
 {
     public const int MinimumGuidLength = 6;
 
-    private sealed class Node
-    {
-        public Dictionary<byte, int> Next { get; } = new();
-        public int Fail { get; set; }
-        public List<int> Outputs { get; } = new();
-    }
+    private const int MaxDenseStates = 32_768;
 
-    private readonly List<Node> _nodes = new() { new Node() };
-    private readonly Dictionary<int, string> _patternGuid = new();
+    private readonly bool _useDense;
+    private readonly int[]? _transitions;
+    private readonly Dictionary<byte, int>[]? _sparseNext;
+    private readonly int[] _fail;
+    private readonly int[][] _outputs;
+    private readonly byte[] _byteMap;
+    private readonly string[] _canonicalGuids;
     private readonly Dictionary<string, string> _originalGuidByNormalized = new(StringComparer.OrdinalIgnoreCase);
 
-    public int PatternCount => _patternGuid.Count;
+    public int PatternCount => _canonicalGuids.Length;
 
     public GuidPatternScanner(IEnumerable<string> guids)
+        : this(guids, forceSparse: false)
     {
-        var patternIds = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+    }
+
+    internal GuidPatternScanner(IEnumerable<string> guids, bool forceSparse)
+    {
+        var patterns = new List<byte[]>();
+        var canonical = new List<string>();
 
         foreach (var raw in guids)
         {
@@ -38,103 +45,180 @@ public sealed class GuidPatternScanner
             if (_originalGuidByNormalized.ContainsKey(normalized))
                 continue;
 
-            var id = _patternGuid.Count;
-            _originalGuidByNormalized[normalized] = original!;
-            patternIds[normalized] = id;
-            _patternGuid[id] = original!;
+            _originalGuidByNormalized[normalized] = original;
+            canonical.Add(original);
+            patterns.Add(Encoding.UTF8.GetBytes(normalized));
+        }
 
+        _canonicalGuids = canonical.ToArray();
+        _byteMap = new byte[256];
+        for (var i = 0; i < 256; i++)
+            _byteMap[i] = i >= 'A' && i <= 'Z' ? (byte)(i + 32) : (byte)i;
+
+        var children = new List<Dictionary<byte, int>> { new() };
+        var directOutputs = new List<List<int>> { new() };
+        for (var id = 0; id < patterns.Count; id++)
+        {
             var node = 0;
-            foreach (var b in Encoding.UTF8.GetBytes(normalized))
+            foreach (var b in patterns[id])
             {
-                if (!_nodes[node].Next.TryGetValue(b, out var next))
+                if (!children[node].TryGetValue(b, out var next))
                 {
-                    next = _nodes.Count;
-                    _nodes.Add(new Node());
-                    _nodes[node].Next[b] = next;
+                    next = children.Count;
+                    children[node][b] = next;
+                    children.Add(new Dictionary<byte, int>());
+                    directOutputs.Add(new List<int>());
                 }
                 node = next;
             }
-            _nodes[node].Outputs.Add(id);
+            directOutputs[node].Add(id);
         }
 
-        BuildFailLinks();
-    }
+        var nodeCount = children.Count;
+        _outputs = new int[nodeCount][];
+        _fail = new int[nodeCount];
+        _useDense = !forceSparse && nodeCount <= MaxDenseStates;
+        _transitions = _useDense ? new int[nodeCount * 256] : null;
+        _sparseNext = _useDense ? null : children.ToArray();
 
-    private void BuildFailLinks()
-    {
         var queue = new Queue<int>();
-        foreach (var child in _nodes[0].Next.Values)
+        for (var b = 0; b < 256; b++)
         {
-            _nodes[child].Fail = 0;
-            queue.Enqueue(child);
+            if (children[0].TryGetValue((byte)b, out var child))
+            {
+                if (_useDense)
+                    _transitions![b] = child;
+                _fail[child] = 0;
+                queue.Enqueue(child);
+            }
+            else if (_useDense)
+            {
+                _transitions![b] = 0;
+            }
         }
+        _outputs[0] = directOutputs[0].ToArray();
 
         while (queue.Count > 0)
         {
-            var current = queue.Dequeue();
-            foreach (var (b, child) in _nodes[current].Next)
+            var node = queue.Dequeue();
+            var failOutputs = _outputs[_fail[node]];
+            if (failOutputs.Length == 0)
+                _outputs[node] = directOutputs[node].ToArray();
+            else if (directOutputs[node].Count == 0)
+                _outputs[node] = failOutputs;
+            else
+                _outputs[node] = directOutputs[node].Concat(failOutputs).ToArray();
+
+            if (_useDense)
             {
-                var fail = _nodes[current].Fail;
-                while (fail != 0 && !_nodes[fail].Next.TryGetValue(b, out _))
-                    fail = _nodes[fail].Fail;
+                var baseIndex = node * 256;
+                var failBase = _fail[node] * 256;
+                foreach (var pair in children[node])
+                {
+                    var b = pair.Key;
+                    var child = pair.Value;
+                    _fail[child] = _transitions![failBase + b];
+                    _transitions![baseIndex + b] = child;
+                    queue.Enqueue(child);
+                }
 
-                if (_nodes[fail].Next.TryGetValue(b, out var target) && target != child)
-                    _nodes[child].Fail = target;
-                else
-                    _nodes[child].Fail = 0;
-
-                var failNode = _nodes[_nodes[child].Fail];
-                if (failNode.Outputs.Count > 0)
-                    _nodes[child].Outputs.AddRange(failNode.Outputs);
-
-                queue.Enqueue(child);
+                for (var b = 0; b < 256; b++)
+                {
+                    if (!children[node].ContainsKey((byte)b))
+                        _transitions![baseIndex + b] = _transitions![failBase + b];
+                }
+            }
+            else
+            {
+                foreach (var pair in children[node])
+                {
+                    var b = pair.Key;
+                    var child = pair.Value;
+                    var fail = _fail[node];
+                    while (fail != 0 && !children[fail].ContainsKey(b))
+                        fail = _fail[fail];
+                    if (children[fail].TryGetValue(b, out var target) && target != child)
+                        _fail[child] = target;
+                    else
+                        _fail[child] = 0;
+                    queue.Enqueue(child);
+                }
             }
         }
     }
 
-    /// <summary>
-    /// Scans the byte range [start, end) and returns the canonical GUID strings that were found,
-    /// with the number of occurrences for each.
-    /// </summary>
-    public Dictionary<string, int> Scan(Stream stream, long start, long end, CancellationToken cancellationToken = default, int chunkSize = 256 * 1024)
+    public Dictionary<string, int> Scan(
+        Stream stream,
+        long start,
+        long end,
+        CancellationToken cancellationToken = default,
+        int chunkSize = 256 * 1024)
     {
         var counts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-        if (_patternGuid.Count == 0 || end <= start)
+        if (_canonicalGuids.Length == 0 || end <= start)
             return counts;
+        if (chunkSize < 1)
+            throw new ArgumentOutOfRangeException(nameof(chunkSize));
 
-        var buffer = new byte[chunkSize];
-        stream.Position = start;
-        long position = start;
-        var state = 0;
-
-        while (position < end)
+        var matchCounts = new int[_canonicalGuids.Length];
+        var buffer = ArrayPool<byte>.Shared.Rent(chunkSize);
+        try
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            var toRead = (int)Math.Min(chunkSize, end - position);
-            var read = stream.Read(buffer, 0, toRead);
-            if (read <= 0)
-                break;
+            stream.Position = start;
+            long position = start;
+            var state = 0;
+            var byteMap = _byteMap;
+            var outputs = _outputs;
+            var fail = _fail;
 
-            for (var i = 0; i < read; i++)
+            while (position < end)
             {
-                var b = buffer[i];
-                if (b >= (byte)'A' && b <= (byte)'Z')
-                    b = (byte)(b + 32);
+                cancellationToken.ThrowIfCancellationRequested();
+                var toRead = (int)Math.Min(chunkSize, end - position);
+                var read = stream.Read(buffer, 0, toRead);
+                if (read <= 0)
+                    break;
 
-                while (state != 0 && !_nodes[state].Next.ContainsKey(b))
-                    state = _nodes[state].Fail;
-
-                if (_nodes[state].Next.TryGetValue(b, out var next))
-                    state = next;
-
-                foreach (var patternId in _nodes[state].Outputs)
+                if (_useDense)
                 {
-                    var canonical = _patternGuid[patternId];
-                    counts[canonical] = counts.TryGetValue(canonical, out var count) ? count + 1 : 1;
+                    var transitions = _transitions!;
+                    for (var i = 0; i < read; i++)
+                    {
+                        state = transitions[(state << 8) + byteMap[buffer[i]]];
+                        var matched = outputs[state];
+                        for (var j = 0; j < matched.Length; j++)
+                            matchCounts[matched[j]]++;
+                    }
                 }
-            }
+                else
+                {
+                    var sparseNext = _sparseNext!;
+                    for (var i = 0; i < read; i++)
+                    {
+                        var b = byteMap[buffer[i]];
+                        while (state != 0 && !sparseNext[state].ContainsKey(b))
+                            state = fail[state];
+                        if (sparseNext[state].TryGetValue(b, out var next))
+                            state = next;
 
-            position += read;
+                        var matched = outputs[state];
+                        for (var j = 0; j < matched.Length; j++)
+                            matchCounts[matched[j]]++;
+                    }
+                }
+
+                position += read;
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
+
+        for (var i = 0; i < matchCounts.Length; i++)
+        {
+            if (matchCounts[i] > 0)
+                counts[_canonicalGuids[i]] = matchCounts[i];
         }
 
         return counts;

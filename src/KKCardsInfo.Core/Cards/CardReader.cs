@@ -47,6 +47,14 @@ public static class CardReader
         CharacterMarkerKkSp,
         CharacterMarkerKks
     };
+    private static readonly byte[][] SceneMarkerPatterns =
+    {
+        KStudioMarkerBytes,
+        CharacterMarkerKk,
+        CharacterMarkerKkS,
+        CharacterMarkerKkSp,
+        CharacterMarkerKks
+    };
 
     public static bool IsSupportedCardExtension(string path) =>
         string.Equals(Path.GetExtension(path), ".png", StringComparison.OrdinalIgnoreCase);
@@ -93,7 +101,7 @@ public static class CardReader
         {
             throw;
         }
-        catch (Exception ex) when (ex is CardFormatException or EndOfStreamException or IOException or MessagePackFormatException or InvalidDataException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is not OutOfMemoryException and not OperationCanceledException)
         {
             return Failure(path, ex.Message);
         }
@@ -209,7 +217,13 @@ public static class CardReader
 
         var warnings = new List<string>(png.Warnings);
 
-        var tailPositions = BytePatternScanner.FindAll(stream, png.PayloadOffset, fileLength, new[] { KStudioMarkerBytes }, cancellationToken);
+        var markerPositions = BytePatternScanner.FindAllMany(
+            stream,
+            png.PayloadOffset,
+            fileLength,
+            SceneMarkerPatterns,
+            cancellationToken);
+        var tailPositions = markerPositions[0];
         var prefixedTails = tailPositions.Where(p => p > png.PayloadOffset && ReadByteAt(stream, p - 1) == KStudioMarkerBytes.Length).ToList();
         var tailCandidates = prefixedTails.Count > 0 ? prefixedTails : tailPositions;
         tailCandidates.Sort();
@@ -257,10 +271,15 @@ public static class CardReader
         var hasKkCharacter = false;
 
         var characterCandidates = new List<(long Position, int MarkerLength)>();
-        foreach (var marker in CharacterMarkers)
+        for (var markerIndex = 0; markerIndex < CharacterMarkers.Length; markerIndex++)
         {
-            var positions = BytePatternScanner.FindAll(stream, png.PayloadOffset, tailMarkerStart, new[] { marker }, cancellationToken);
-            characterCandidates.AddRange(positions.Select(p => (Position: p, MarkerLength: marker.Length)));
+            var marker = CharacterMarkers[markerIndex];
+            var positions = markerPositions[markerIndex + 1];
+            foreach (var position in positions)
+            {
+                if (position < tailMarkerStart)
+                    characterCandidates.Add((position, marker.Length));
+            }
         }
         characterCandidates.Sort((a, b) => a.Position.CompareTo(b.Position));
 
@@ -299,7 +318,7 @@ public static class CardReader
                 warnings.AddRange(charPayload.Warnings.Select(w => $"Embedded character #{number}: {w}"));
                 otherPlugins.AddRange(charPayload.OtherPlugins);
             }
-            catch (Exception ex) when (ex is CardFormatException or EndOfStreamException or MessagePackFormatException or InvalidDataException)
+            catch (Exception ex) when (ex is not OutOfMemoryException and not OperationCanceledException)
             {
                 warnings.Add($"Possible embedded character data at offset {charStart} could not be parsed: {ex.Message}");
             }
@@ -382,9 +401,16 @@ public static class CardReader
         stream.ReadExactly(blob);
         if (blob.Length > 0)
         {
-            var root = MessagePackReader.ReadSingle(blob, out _);
-            if (root is not MpMap)
+            try
+            {
+                var root = MessagePackReader.ReadSingle(blob, out _);
+                if (root is not MpMap)
+                    return false;
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
                 return false;
+            }
         }
 
         ext = KkExParser.Parse(blob);

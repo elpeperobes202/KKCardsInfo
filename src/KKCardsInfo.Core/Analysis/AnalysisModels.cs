@@ -100,4 +100,4 @@ public sealed class AnalysisReport
     public IReadOnlyList<AnalysisDiagnostic> Diagnostics { get; init; } = Array.Empty<AnalysisDiagnostic>();
 }
 
-public sealed record AnalysisProgress(int Processed, int Total, string Stage);
+public sealed record AnalysisProgress(int Processed, int Total, string Stage, long CompletedWork = 0, long TotalWork = 0);

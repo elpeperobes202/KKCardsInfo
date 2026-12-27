@@ -310,6 +310,133 @@ public class ModScannerTests
         }
     }
 
+    [Fact]
+    public void MergeAddition_skips_same_guid_and_version_and_reports_skipped_mods()
+    {
+        var baseDir = Synthetic.CreateTempFolder();
+        try
+        {
+            var rootA = Path.Combine(baseDir, "modsA");
+            var rootB = Path.Combine(baseDir, "modsB");
+            WriteMod(Path.Combine(rootA, "a.zipmod"), Manifest("com.example.same", name: "Existing", version: "1.0"));
+            var skippedPath = Path.Combine(rootB, "b.zipmod");
+            WriteMod(skippedPath, Manifest("com.example.same", name: "Duplicate", version: "1.0.0"));
+            WriteMod(Path.Combine(rootB, "newer.zipmod"), Manifest("com.example.same", name: "Newer", version: "2.0"));
+            WriteMod(Path.Combine(rootB, "unique.zipmod"), Manifest("com.example.unique", name: "Unique", version: "1.0"));
+
+            var existing = ModScanner.ScanFolder(rootA);
+            var incoming = ModScanner.ScanFolder(rootB);
+            var merge = ModScanner.MergeAddition(existing, incoming);
+
+            Assert.Single(merge.Skipped);
+            var skipped = merge.Skipped[0];
+            Assert.Equal(skippedPath, skipped.FilePath);
+            Assert.EndsWith("a.zipmod", skipped.ExistingFilePath, StringComparison.OrdinalIgnoreCase);
+            Assert.Equal("com.example.same", skipped.Guid);
+
+            Assert.Equal(3, merge.Set.Mods.Count);
+            Assert.DoesNotContain(merge.Set.Mods, m => string.Equals(m.FilePath, skippedPath, StringComparison.OrdinalIgnoreCase));
+            Assert.Equal(new[] { Path.GetFullPath(rootA), Path.GetFullPath(rootB) }, merge.Set.Roots);
+            Assert.Single(merge.Set.SkippedMods);
+
+            var active = Assert.Single(merge.Set.Mods, m => m.IsActive && m.Guid == "com.example.same");
+            Assert.Equal("2.0", active.Version);
+            var shadowed = Assert.Single(merge.Set.Mods, m => !m.IsActive && m.Guid == "com.example.same");
+            Assert.Equal("1.0", shadowed.Version);
+            Assert.Equal(active.FilePath, shadowed.ShadowedBy);
+            Assert.Contains(merge.Set.Mods, m => m.Guid == "com.example.unique" && m.IsActive);
+            Assert.Single(merge.Set.Diagnostics, d => d.Kind == ModDiagnosticKind.Duplicate);
+        }
+        finally
+        {
+            Synthetic.CleanupTempFolder(baseDir);
+        }
+    }
+
+    [Fact]
+    public void MergeAddition_skips_same_folder_reload_and_reports_every_mod()
+    {
+        var baseDir = Synthetic.CreateTempFolder();
+        try
+        {
+            var root = Path.Combine(baseDir, "mods");
+            WriteMod(Path.Combine(root, "one.zipmod"), Manifest("com.example.one", version: "1.0"));
+            WriteMod(Path.Combine(root, "two.zipmod"), Manifest("com.example.two", version: null));
+
+            var first = ModScanner.ScanFolder(root);
+            var second = ModScanner.ScanFolder(root);
+            var merge = ModScanner.MergeAddition(first, second);
+
+            Assert.Equal(2, merge.Skipped.Count);
+            Assert.Equal(2, merge.Set.Mods.Count);
+            Assert.Single(merge.Set.Roots);
+            Assert.Equal(2, merge.Set.SkippedMods.Count);
+            Assert.All(merge.Set.Mods, m => Assert.True(m.IsActive));
+            Assert.Empty(merge.Set.Diagnostics);
+        }
+        finally
+        {
+            Synthetic.CleanupTempFolder(baseDir);
+        }
+    }
+
+    [Fact]
+    public void MergeAddition_does_not_skip_active_mod_matching_a_disabled_copy()
+    {
+        var baseDir = Synthetic.CreateTempFolder();
+        try
+        {
+            var rootA = Path.Combine(baseDir, "modsA");
+            var rootB = Path.Combine(baseDir, "modsB");
+            WriteMod(Path.Combine(rootA, "disabled.zi_mod"), Manifest("com.example.same", version: "1.0"));
+            WriteMod(Path.Combine(rootB, "enabled.zipmod"), Manifest("com.example.same", version: "1.0"));
+
+            var existing = ModScanner.ScanFolder(rootA);
+            var incoming = ModScanner.ScanFolder(rootB);
+            var merge = ModScanner.MergeAddition(existing, incoming);
+
+            Assert.Empty(merge.Skipped);
+            Assert.Equal(2, merge.Set.Mods.Count);
+            Assert.Single(merge.Set.Mods, m => m.IsDisabled);
+            var active = Assert.Single(merge.Set.Mods, m => m.IsActive);
+            Assert.False(active.IsDisabled);
+            Assert.EndsWith("enabled.zipmod", active.FilePath, StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            Synthetic.CleanupTempFolder(baseDir);
+        }
+    }
+
+    [Fact]
+    public void RemoveMods_recomputes_duplicate_resolution_without_rescanning()
+    {
+        var baseDir = Synthetic.CreateTempFolder();
+        try
+        {
+            var root = Path.Combine(baseDir, "mods");
+            WriteMod(Path.Combine(root, "v1.zipmod"), Manifest("com.example.dup", version: "1.0"));
+            var v2Path = Path.Combine(root, "v2.zipmod");
+            WriteMod(v2Path, Manifest("com.example.dup", version: "2.0"));
+            WriteMod(Path.Combine(root, "other.zipmod"), Manifest("com.example.other", version: "1.0"));
+
+            var set = ModScanner.ScanFolder(root);
+            Assert.True(set.Mods.Single(m => m.FilePath == v2Path).IsActive);
+
+            var after = ModScanner.RemoveMods(set, new[] { v2Path });
+
+            Assert.Equal(2, after.Mods.Count);
+            var active = Assert.Single(after.Mods, m => m.Guid == "com.example.dup" && m.IsActive);
+            Assert.Equal("1.0", active.Version);
+            Assert.DoesNotContain(after.Diagnostics, d => d.Kind == ModDiagnosticKind.Duplicate);
+            Assert.DoesNotContain(after.Mods, m => string.Equals(m.FilePath, v2Path, StringComparison.OrdinalIgnoreCase));
+        }
+        finally
+        {
+            Synthetic.CleanupTempFolder(baseDir);
+        }
+    }
+
     [Theory]
     [InlineData("a.zipmod", true, false)]
     [InlineData("a.ZIP", true, false)]

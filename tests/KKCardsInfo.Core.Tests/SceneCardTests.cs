@@ -144,6 +144,25 @@ public class SceneCardTests
     }
 
     [Fact]
+    public void Malformed_trailing_kkex_data_warns_instead_of_failing_the_scene()
+    {
+        var badExt = Mp.Encode(Mp.Arr(1, 2));
+        var bytes = Synthetic.BuildSceneCard(extBlob: badExt, embeddedCharacters: null);
+        var path = Synthetic.WriteTempFile(bytes);
+        try
+        {
+            var outcome = CardReader.ReadFile(path);
+            Assert.True(outcome.Success, string.Join("; ", outcome.Errors));
+            Assert.Empty(outcome.Card!.References);
+            Assert.Contains(outcome.Card.Warnings, w => w.Contains("could not be parsed", StringComparison.OrdinalIgnoreCase));
+        }
+        finally
+        {
+            Synthetic.CleanupTempFile(path);
+        }
+    }
+
+    [Fact]
     public void Scene_without_extended_data_or_characters_is_unknown_game_with_no_references()
     {
         var bytes = Synthetic.BuildSceneCard(extBlob: null, embeddedCharacters: null);

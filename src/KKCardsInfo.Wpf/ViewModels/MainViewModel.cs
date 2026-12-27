@@ -1,11 +1,14 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
+using System.Diagnostics;
 using System.IO;
+using System.Text;
 using System.Windows.Data;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using KKCardsInfo.Core.Analysis;
 using KKCardsInfo.Core.Cards;
+using KKCardsInfo.Core.Common;
 using KKCardsInfo.Core.Mods;
 using KKCardsInfo.Wpf.Services;
 
@@ -14,9 +17,13 @@ namespace KKCardsInfo.Wpf.ViewModels;
 public sealed partial class MainViewModel : ObservableObject
 {
     private readonly IDialogService _dialogs;
+    private readonly RecycleBinFileRemover _fileRemover = new();
     private readonly ObservableCollection<CardItemViewModel> _cards = new();
     private readonly List<(string Path, string Message)> _cardErrors = new();
+    private readonly List<(string File, string Message)> _cleanupErrors = new();
     private readonly Dictionary<string, CardAnalysis> _analysisByPath = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Stopwatch _operationStopwatch = new();
+    private IReadOnlyList<ModInfo> _selectedUnusedMods = Array.Empty<ModInfo>();
     private CancellationTokenSource? _operationCts;
     private AnalysisReport? _report;
     private ModSet? _modSet;
@@ -25,6 +32,12 @@ public sealed partial class MainViewModel : ObservableObject
 
     [ObservableProperty]
     private CardItemViewModel? _selectedCard;
+
+    [ObservableProperty]
+    private DiagnosticRow? _selectedDiagnostic;
+
+    [ObservableProperty]
+    private string _selectedUnusedSummary = "No mods selected";
 
     [ObservableProperty]
     private bool _showThumbnails = true;
@@ -120,6 +133,7 @@ public sealed partial class MainViewModel : ObservableObject
     public bool HasCards => _cards.Count > 0;
     public bool HasModsLoaded => _modSet != null;
     public bool HasSelectedCard => SelectedCard != null;
+    public bool HasSelectedDiagnostic => SelectedDiagnostic != null;
     public bool HasSelectedReferences => SelectedReferences.Count > 0;
     public bool HasSelectedWarnings => SelectedWarnings.Count > 0;
     public bool ShowSelectedWarnings => HasSelectedCard && HasSelectedWarnings;
@@ -128,6 +142,14 @@ public sealed partial class MainViewModel : ObservableObject
     public bool HasPossibleReferences => PossibleReferenceRows.Count > 0;
     public bool HasLoadedModRows => LoadedModRows.Count > 0;
     public bool HasDiagnostics => DiagnosticRows.Count > 0;
+
+    public bool CanCleanupUnused =>
+        !IsBusy &&
+        _cards.Count > 0 &&
+        _report != null &&
+        _selectedUnusedMods.Count > 0 &&
+        _selectedUnusedMods.All(m => _report.UnusedMods.Any(u =>
+            string.Equals(u.FilePath, m.FilePath, StringComparison.OrdinalIgnoreCase)));
 
     public MainViewModel(IDialogService dialogs)
     {
@@ -138,6 +160,8 @@ public sealed partial class MainViewModel : ObservableObject
     }
 
     partial void OnSelectedCardChanged(CardItemViewModel? value) => UpdateSelectedCardDetails();
+
+    partial void OnSelectedDiagnosticChanged(DiagnosticRow? value) => OnPropertyChanged(nameof(HasSelectedDiagnostic));
 
     partial void OnShowThumbnailsChanged(bool value)
     {
@@ -151,17 +175,43 @@ public sealed partial class MainViewModel : ObservableObject
         UpdateCardListHeader();
     }
 
-    partial void OnIsBusyChanged(bool value) => OnPropertyChanged(nameof(IsNotBusy));
+    partial void OnIsBusyChanged(bool value)
+    {
+        OnPropertyChanged(nameof(IsNotBusy));
+        NotifyCleanupCanExecute();
+    }
 
     partial void OnMissingModRowsChanged(IReadOnlyList<MissingModRow> value) => OnPropertyChanged(nameof(HasMissingMods));
 
-    partial void OnUnusedModsChanged(IReadOnlyList<ModInfo> value) => OnPropertyChanged(nameof(HasUnusedMods));
+    partial void OnUnusedModsChanged(IReadOnlyList<ModInfo> value)
+    {
+        OnPropertyChanged(nameof(HasUnusedMods));
+        SetSelectedUnusedMods(Array.Empty<ModInfo>());
+    }
 
     partial void OnPossibleReferenceRowsChanged(IReadOnlyList<PossibleReferenceRow> value) => OnPropertyChanged(nameof(HasPossibleReferences));
 
     partial void OnLoadedModRowsChanged(IReadOnlyList<LoadedModRow> value) => OnPropertyChanged(nameof(HasLoadedModRows));
 
     partial void OnDiagnosticRowsChanged(IReadOnlyList<DiagnosticRow> value) => OnPropertyChanged(nameof(HasDiagnostics));
+
+    public void SetSelectedUnusedMods(IEnumerable<ModInfo> mods)
+    {
+        _selectedUnusedMods = mods.ToList();
+        SelectedUnusedSummary = _selectedUnusedMods.Count == 0
+            ? "No mods selected"
+            : _selectedUnusedMods.Count == 1
+                ? "1 mod selected"
+                : $"{_selectedUnusedMods.Count} mods selected";
+        NotifyCleanupCanExecute();
+    }
+
+    private void NotifyCleanupCanExecute()
+    {
+        OnPropertyChanged(nameof(CanCleanupUnused));
+        MoveSelectedUnusedCommand.NotifyCanExecuteChanged();
+        DeleteSelectedUnusedCommand.NotifyCanExecuteChanged();
+    }
 
     [RelayCommand]
     private async Task AddCardsAsync()
@@ -206,6 +256,7 @@ public sealed partial class MainViewModel : ObservableObject
         {
             if (applied)
                 ApplyReport(null);
+            AppLog.Error("Could not add cards", ex);
             StatusMessage = $"Could not add cards: {ex.Message}";
         }
         finally
@@ -276,6 +327,7 @@ public sealed partial class MainViewModel : ObservableObject
         {
             if (applied)
                 ApplyReport(null);
+            AppLog.Error("Could not add cards from folder", ex);
             StatusMessage = $"Could not add cards from folder: {ex.Message}";
         }
         finally
@@ -324,6 +376,7 @@ public sealed partial class MainViewModel : ObservableObject
         {
             if (applied)
                 ApplyReport(null);
+            AppLog.Error("Could not remove card", ex);
             StatusMessage = $"Could not remove card: {ex.Message}";
         }
         finally
@@ -358,27 +411,73 @@ public sealed partial class MainViewModel : ObservableObject
         if (string.IsNullOrEmpty(folder))
             return;
 
+        var action = ModFolderLoadAction.Replace;
+        if (_modSet != null && _modSet.Roots.Count > 0)
+        {
+            action = _dialogs.AskModFolderAction(folder);
+            if (action == ModFolderLoadAction.Cancel)
+                return;
+        }
+
         var cts = BeginOperation();
         var ct = cts.Token;
         var applied = false;
         try
         {
-            StatusMessage = "Scanning mods folder...";
-            var progress = new Progress<ModScanProgress>(p => ReportProgress(p.Processed, p.Total, "Scanning mods"));
-            var set = await Task.Run(() => ModScanner.ScanFolder(folder, ct, progress), ct);
+            StatusMessage = action == ModFolderLoadAction.KeepAndAdd
+                ? "Scanning additional mods folder..."
+                : "Scanning mods folder...";
+            var scanEta = new EtaEstimator();
+            var scanEtaStarted = false;
+            var progress = new Progress<ModScanProgress>(p =>
+            {
+                if (!IsBusy)
+                    return;
+                if (!scanEtaStarted)
+                {
+                    scanEta.Reset(Math.Max(1, p.Total), 0);
+                    scanEtaStarted = true;
+                }
+
+                var remaining = scanEta.Update(p.Processed, _operationStopwatch.Elapsed.TotalSeconds);
+                ReportProgress(p.Processed, p.Total, "Scanning mods", remaining);
+            });
+
+            var scanned = await Task.Run(() => ModScanner.ScanFolder(folder, ct, progress), ct);
             ct.ThrowIfCancellationRequested();
 
-            _modSet = set;
+            IReadOnlyList<SkippedMod> skipped = Array.Empty<SkippedMod>();
+            if (action == ModFolderLoadAction.KeepAndAdd && _modSet != null)
+            {
+                var merge = ModScanner.MergeAddition(_modSet, scanned);
+                _modSet = merge.Set;
+                skipped = merge.Skipped;
+            }
+            else
+            {
+                _modSet = scanned;
+            }
+
             applied = true;
             OnPropertyChanged(nameof(HasModsLoaded));
             await AnalyzeCoreAsync(ct);
 
-            var active = set.Mods.Count(m => m.IsActive);
-            var disabled = set.Mods.Count(m => m.IsDisabled);
-            var text = $"Scanned {set.Mods.Count} mod file(s): {active} active, {disabled} disabled.";
-            if (set.Diagnostics.Count > 0)
-                text += $" {set.Diagnostics.Count} diagnostic(s) — see the Diagnostics tab.";
+            var active = _modSet.Mods.Count(m => m.IsActive);
+            var disabled = _modSet.Mods.Count(m => m.IsDisabled);
+            var text = $"Loaded {_modSet.Mods.Count} mod file(s): {active} active, {disabled} disabled.";
+            if (skipped.Count > 0)
+                text += $" Skipped {skipped.Count} duplicate mod(s) already loaded with the same version.";
+            if (_modSet.Diagnostics.Count > 0)
+                text += $" {_modSet.Diagnostics.Count} diagnostic(s) — see the Diagnostics tab.";
             StatusMessage = text;
+
+            if (skipped.Count > 0)
+            {
+                var heading = skipped.Count == 1
+                    ? "1 mod was skipped because the same GUID and version is already loaded."
+                    : $"{skipped.Count} mods were skipped because the same GUID and version is already loaded.";
+                _dialogs.ShowLongText("Skipped mods", heading, FormatSkippedMods(skipped));
+            }
         }
         catch (OperationCanceledException)
         {
@@ -396,6 +495,7 @@ public sealed partial class MainViewModel : ObservableObject
         {
             if (applied)
                 ApplyReport(null);
+            AppLog.Error("Could not load mods folder", ex);
             StatusMessage = $"Could not load mods folder: {ex.Message}";
         }
         finally
@@ -416,6 +516,156 @@ public sealed partial class MainViewModel : ObservableObject
         StatusMessage = "Mods cleared. References are no longer checked.";
     }
 
+    [RelayCommand(CanExecute = nameof(CanCleanupUnused))]
+    private async Task MoveSelectedUnusedAsync()
+    {
+        if (IsBusy || !CanCleanupUnused || _modSet == null)
+            return;
+
+        var modSet = _modSet;
+        var selected = _selectedUnusedMods.ToList();
+        if (!_dialogs.Confirm(
+                "Move unused mods",
+                $"Move {selected.Count} selected unused mod(s) to the sibling '{ModCleanupService.UnusedFolderName}' folder?\n\n{FormatModSelectionPreview(selected)}"))
+            return;
+
+        var cts = BeginOperation();
+        var ct = cts.Token;
+        try
+        {
+            StatusMessage = "Moving unused mods...";
+            IsProgressIndeterminate = true;
+            var result = await Task.Run(() => ModCleanupService.MoveToUnusedMods(modSet, selected, ct), CancellationToken.None);
+            await CompleteCleanupAsync(modSet, result, "Moved", ModCleanupService.UnusedFolderName, ct);
+        }
+        catch (OperationCanceledException)
+        {
+            ApplyReport(null);
+            StatusMessage = "Cleanup cancelled. Reload mods or re-analyze to refresh results.";
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            AppLog.Error("Could not move unused mods", ex);
+            StatusMessage = $"Could not move unused mods: {ex.Message}";
+            _dialogs.ShowLongText("Move failed", "Moving the selected unused mods failed.", ex.Message, isError: true);
+        }
+        finally
+        {
+            EndOperation();
+        }
+    }
+
+    [RelayCommand(CanExecute = nameof(CanCleanupUnused))]
+    private async Task DeleteSelectedUnusedAsync()
+    {
+        if (IsBusy || !CanCleanupUnused || _modSet == null)
+            return;
+
+        var modSet = _modSet;
+        var selected = _selectedUnusedMods.ToList();
+        if (!_dialogs.Confirm(
+                "Delete unused mods",
+                $"Send {selected.Count} selected unused mod(s) to the Windows Recycle Bin?\n\n{FormatModSelectionPreview(selected)}"))
+            return;
+
+        var cts = BeginOperation();
+        var ct = cts.Token;
+        try
+        {
+            StatusMessage = "Sending unused mods to the Recycle Bin...";
+            IsProgressIndeterminate = true;
+            var result = await Task.Run(() => ModCleanupService.DeleteMods(modSet, selected, _fileRemover, ct), CancellationToken.None);
+            await CompleteCleanupAsync(modSet, result, "Sent", "the Recycle Bin", ct);
+        }
+        catch (OperationCanceledException)
+        {
+            ApplyReport(null);
+            StatusMessage = "Cleanup cancelled. Reload mods or re-analyze to refresh results.";
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            AppLog.Error("Could not delete unused mods", ex);
+            StatusMessage = $"Could not delete unused mods: {ex.Message}";
+            _dialogs.ShowLongText("Delete failed", "Deleting the selected unused mods failed.", ex.Message, isError: true);
+        }
+        finally
+        {
+            EndOperation();
+        }
+    }
+
+    private async Task CompleteCleanupAsync(
+        ModSet modSet,
+        ModCleanupResult result,
+        string verb,
+        string destination,
+        CancellationToken ct)
+    {
+        var succeeded = result.Items.Where(i => i.Success).ToList();
+        var failed = result.Items.Where(i => !i.Success).ToList();
+        foreach (var failure in failed)
+            _cleanupErrors.Add((Path.GetFileName(failure.Mod.FilePath), failure.Error ?? "Unknown error"));
+
+        if (succeeded.Count > 0)
+        {
+            _modSet = ModScanner.RemoveMods(modSet, succeeded.Select(i => i.Mod.FilePath));
+            OnPropertyChanged(nameof(HasModsLoaded));
+            var analysisToken = ct.IsCancellationRequested ? CancellationToken.None : ct;
+            await AnalyzeCoreAsync(analysisToken);
+        }
+
+        RefreshDiagnostics();
+
+        var text = succeeded.Count > 0
+            ? $"{verb} {succeeded.Count} mod(s) to {destination}."
+            : result.Cancelled ? "Cleanup cancelled. No mods were changed." : "No mods were changed.";
+        if (failed.Count > 0)
+            text += $" {failed.Count} failed — see Diagnostics.";
+        if (result.Cancelled && succeeded.Count > 0)
+            text += " Cancelled before finishing.";
+        StatusMessage = text;
+
+        if (failed.Count > 0)
+        {
+            var details = string.Join("\n", failed.Select(f =>
+                $"- {f.Mod.DisplayName} ({f.Mod.RelativePath}): {f.Error ?? "Unknown error"}"));
+            _dialogs.ShowLongText(
+                "Cleanup failures",
+                $"{failed.Count} mod file(s) could not be processed.",
+                details,
+                isError: true);
+        }
+    }
+
+    private static string FormatModSelectionPreview(IReadOnlyList<ModInfo> mods)
+    {
+        var lines = mods.Take(15)
+            .Select(m => $"- {m.DisplayName}{(string.IsNullOrWhiteSpace(m.Version) ? string.Empty : $" ({m.Version})")} — {m.RelativePath}")
+            .ToList();
+        if (mods.Count > 15)
+            lines.Add($"... and {mods.Count - 15} more");
+        return string.Join("\n", lines);
+    }
+
+    private static string FormatSkippedMods(IReadOnlyList<SkippedMod> skipped)
+    {
+        var builder = new StringBuilder();
+        foreach (var item in skipped
+                     .OrderBy(s => s.Name ?? s.Guid, StringComparer.OrdinalIgnoreCase)
+                     .ThenBy(s => s.FilePath, StringComparer.OrdinalIgnoreCase))
+        {
+            builder.Append(item.Name ?? "(unknown mod)");
+            if (!string.IsNullOrWhiteSpace(item.Version))
+                builder.Append(" (v").Append(item.Version).Append(')');
+            builder.AppendLine();
+            builder.Append("  GUID: ").AppendLine(item.Guid);
+            builder.Append("  Skipped file: ").AppendLine(item.FilePath);
+            builder.Append("  Already loaded: ").AppendLine(item.ExistingFilePath);
+            builder.AppendLine();
+        }
+        return builder.ToString().TrimEnd();
+    }
+
     [RelayCommand]
     private void Cancel()
     {
@@ -429,6 +679,7 @@ public sealed partial class MainViewModel : ObservableObject
     {
         _operationCts?.Dispose();
         _operationCts = new CancellationTokenSource();
+        _operationStopwatch.Restart();
         IsBusy = true;
         IsProgressIndeterminate = false;
         ProgressValue = 0;
@@ -442,18 +693,22 @@ public sealed partial class MainViewModel : ObservableObject
         IsProgressIndeterminate = false;
         ProgressValue = 0;
         ProgressMaximum = 1;
+        _operationStopwatch.Stop();
         _operationCts?.Dispose();
         _operationCts = null;
     }
 
-    private void ReportProgress(int processed, int total, string stage)
+    private void ReportProgress(int processed, int total, string stage, TimeSpan? eta = null)
     {
         if (!IsBusy)
             return;
         IsProgressIndeterminate = false;
         ProgressMaximum = Math.Max(1, total);
         ProgressValue = Math.Clamp(processed, 0, ProgressMaximum);
-        StatusMessage = total > 0 ? $"{stage} ({processed}/{total})..." : $"{stage}...";
+        var etaText = total > 0 && processed < total
+            ? $" — {EtaEstimator.FormatRemaining(eta)}"
+            : string.Empty;
+        StatusMessage = total > 0 ? $"{stage} ({processed}/{total}){etaText}..." : $"{stage}...";
     }
 
     private async Task<(int Added, int Failed)> AddCardPathsCoreAsync(IEnumerable<string> rawPaths, CancellationToken ct)
@@ -486,16 +741,53 @@ public sealed partial class MainViewModel : ObservableObject
         IsProgressIndeterminate = false;
         ProgressMaximum = paths.Count;
         ProgressValue = 0;
-        var outcomes = new List<CardReadOutcome>(paths.Count);
-        for (var i = 0; i < paths.Count; i++)
+        var planned = new List<(string Path, long Size)>(paths.Count);
+        long totalBytes = 0;
+        foreach (var path in paths)
         {
-            ct.ThrowIfCancellationRequested();
-            StatusMessage = $"Reading cards ({i + 1}/{paths.Count})...";
-            var path = paths[i];
-            var outcome = await Task.Run(() => CardReader.ReadFile(path, ct), ct);
-            outcomes.Add(outcome);
-            ProgressValue = i + 1;
+            long size = 1;
+            try
+            {
+                size = Math.Max(1, new FileInfo(path).Length);
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+            }
+            planned.Add((path, size));
+            totalBytes += size;
         }
+
+        var eta = new EtaEstimator();
+        eta.Reset(Math.Max(1, totalBytes), _operationStopwatch.Elapsed.TotalSeconds);
+        var maxParallelism = Math.Min(8, Math.Max(1, Environment.ProcessorCount));
+        var progress = new Progress<(int Completed, long Bytes)>(update =>
+        {
+            if (!IsBusy)
+                return;
+            ProgressValue = update.Completed;
+            var remaining = eta.Update(update.Bytes, _operationStopwatch.Elapsed.TotalSeconds);
+            StatusMessage = $"Reading cards ({update.Completed}/{planned.Count}) — {EtaEstimator.FormatRemaining(remaining)}...";
+        });
+
+        StatusMessage = $"Reading cards (0/{planned.Count}) — {EtaEstimator.FormatRemaining(null)}...";
+        var outcomes = new CardReadOutcome[planned.Count];
+        var completed = 0;
+        var completedBytes = 0L;
+        await Task.Run(() =>
+        {
+            Parallel.For(
+                0,
+                planned.Count,
+                new ParallelOptions { MaxDegreeOfParallelism = maxParallelism, CancellationToken = ct },
+                i =>
+                {
+                    var outcome = CardReader.ReadFile(planned[i].Path, ct);
+                    outcomes[i] = outcome;
+                    var done = Interlocked.Increment(ref completed);
+                    var bytes = Interlocked.Add(ref completedBytes, planned[i].Size);
+                    ((IProgress<(int Completed, long Bytes)>)progress).Report((done, bytes));
+                });
+        }, ct);
 
         ct.ThrowIfCancellationRequested();
         var addedCards = new List<CardItemViewModel>();
@@ -544,7 +836,43 @@ public sealed partial class MainViewModel : ObservableObject
         ProgressValue = 0;
         StatusMessage = "Analyzing cards...";
 
-        var progress = new Progress<AnalysisProgress>(p => ReportProgress(p.Processed, p.Total, p.Stage));
+        var startTime = _operationStopwatch.Elapsed.TotalSeconds;
+        var structuralEta = new EtaEstimator();
+        structuralEta.Reset(Math.Max(1, cards.Count), startTime);
+        var scanEta = new EtaEstimator();
+        var scanStarted = false;
+        var scanTotal = Math.Max(1L, cards.Sum(c =>
+            Math.Max(1L, c.FileSizeBytes - Math.Min(c.PayloadOffset, c.FileSizeBytes))));
+
+        var progress = new Progress<AnalysisProgress>(p =>
+        {
+            if (!IsBusy)
+                return;
+
+            var now = _operationStopwatch.Elapsed.TotalSeconds;
+            TimeSpan? eta;
+            if (mods != null && p.Processed > cards.Count)
+            {
+                if (!scanStarted)
+                {
+                    scanEta.Reset(p.TotalWork > 0 ? p.TotalWork : scanTotal, now);
+                    scanStarted = true;
+                }
+
+                eta = scanEta.Update(p.CompletedWork > 0 ? p.CompletedWork : 0, now);
+            }
+            else
+            {
+                eta = structuralEta.Update(p.Processed, now);
+                if (mods != null && p.Processed >= cards.Count && !scanStarted)
+                {
+                    scanEta.Reset(scanTotal, now);
+                    scanStarted = true;
+                }
+            }
+
+            ReportProgress(p.Processed, p.Total, p.Stage, eta);
+        });
         var report = await Task.Run(() => AnalysisReportBuilder.Build(cards, mods, progress, ct), ct);
         ct.ThrowIfCancellationRequested();
         ApplyReport(report);
@@ -552,6 +880,7 @@ public sealed partial class MainViewModel : ObservableObject
 
     private void ApplyReport(AnalysisReport? report)
     {
+        SetSelectedUnusedMods(Array.Empty<ModInfo>());
         _report = report;
         _analysisByPath.Clear();
         if (report != null)
@@ -617,6 +946,9 @@ public sealed partial class MainViewModel : ObservableObject
         foreach (var (path, message) in _cardErrors)
             rows.Add(new DiagnosticRow("Error", "Cards", Path.GetFileName(path), message));
 
+        foreach (var (file, message) in _cleanupErrors)
+            rows.Add(new DiagnosticRow("Error", "Cleanup", file, message));
+
         if (_modSet != null)
         {
             foreach (var diagnostic in _modSet.Diagnostics)
@@ -625,6 +957,15 @@ public sealed partial class MainViewModel : ObservableObject
                     ? Path.GetFileName(diagnostic.FilePath)
                     : diagnostic.RelativePath!;
                 rows.Add(new DiagnosticRow(diagnostic.Severity.ToString(), "Mods", file, diagnostic.Message));
+            }
+
+            foreach (var skipped in _modSet.SkippedMods)
+            {
+                rows.Add(new DiagnosticRow(
+                    "Info",
+                    "Mods",
+                    Path.GetFileName(skipped.FilePath),
+                    $"Skipped '{skipped.Name ?? skipped.Guid}' (GUID {skipped.Guid}, version {skipped.Version ?? "(none)"}): the same version is already loaded from '{skipped.ExistingFilePath}'."));
             }
         }
 
@@ -640,6 +981,7 @@ public sealed partial class MainViewModel : ObservableObject
                 rows.Add(new DiagnosticRow("Warning", "Cards", cardVm.FileName, warning));
         }
 
+        SelectedDiagnostic = null;
         DiagnosticRows = rows
             .OrderBy(r => SeverityRank(r.Severity))
             .ThenBy(r => r.Source, StringComparer.OrdinalIgnoreCase)
@@ -778,6 +1120,7 @@ public sealed partial class MainViewModel : ObservableObject
         UpdateSummary();
         OnPropertyChanged(nameof(HasCards));
         OnPropertyChanged(nameof(HasSelectedCard));
+        NotifyCleanupCanExecute();
     }
 
     private void UpdateSelectedCardDetails()

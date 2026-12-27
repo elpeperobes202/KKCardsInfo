@@ -36,7 +36,7 @@ public static class KkExParser
         {
             root = MessagePackReader.ReadSingle(blob, out consumed);
         }
-        catch (MessagePackFormatException ex)
+        catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             result.Warnings.Add($"Extended save data is not valid MessagePack: {ex.Message}");
             return result;

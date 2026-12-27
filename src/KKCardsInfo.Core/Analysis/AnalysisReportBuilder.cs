@@ -49,7 +49,16 @@ public static class AnalysisReportBuilder
         if (mods != null && lookup != null && builds.Count > 0 && lookup.AllByGuid.Count > 0)
         {
             var scanner = new GuidPatternScanner(lookup.AllByGuid.Values.Select(m => m.Guid));
-            foreach (var build in builds)
+            var scanWork = builds.ToDictionary(
+                b => b.Card.FilePath,
+                b => Math.Max(1L, b.Card.FileSizeBytes - Math.Min(b.Card.PayloadOffset, b.Card.FileSizeBytes)),
+                StringComparer.OrdinalIgnoreCase);
+            var totalScanWork = scanWork.Values.Sum();
+            var completedScanWork = 0L;
+            var diagnosticsLock = new object();
+            var maxParallelism = Math.Min(8, Math.Max(1, Environment.ProcessorCount));
+
+            void ScanBuild(CardBuild build)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var structural = new HashSet<string>(
@@ -91,18 +100,46 @@ public static class AnalysisReportBuilder
                 {
                     throw;
                 }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                catch (Exception ex) when (ex is not OutOfMemoryException and not OperationCanceledException)
                 {
-                    diagnostics.Add(new AnalysisDiagnostic
+                    lock (diagnosticsLock)
                     {
-                        FilePath = build.Card.FilePath,
-                        Message = $"Could not scan raw card data for possible references: {ex.Message}"
-                    });
+                        diagnostics.Add(new AnalysisDiagnostic
+                        {
+                            FilePath = build.Card.FilePath,
+                            Message = $"Could not scan raw card data for possible references: {ex.Message}"
+                        });
+                    }
                 }
 
-                processedSteps++;
-                progress?.Report(new AnalysisProgress(processedSteps, totalSteps, "Scanning card data for possible references"));
+                var processed = Interlocked.Increment(ref processedSteps);
+                var completedWork = Interlocked.Add(ref completedScanWork, scanWork[build.Card.FilePath]);
+                progress?.Report(new AnalysisProgress(
+                    processed,
+                    totalSteps,
+                    "Scanning card data for possible references",
+                    completedWork,
+                    totalScanWork));
             }
+
+            if (builds.Count > 1 && maxParallelism > 1)
+            {
+                Parallel.ForEach(
+                    builds,
+                    new ParallelOptions { MaxDegreeOfParallelism = maxParallelism, CancellationToken = cancellationToken },
+                    ScanBuild);
+            }
+            else
+            {
+                foreach (var build in builds)
+                    ScanBuild(build);
+            }
+
+            diagnostics.Sort((a, b) =>
+            {
+                var byFile = StringComparer.OrdinalIgnoreCase.Compare(a.FilePath, b.FilePath);
+                return byFile != 0 ? byFile : StringComparer.Ordinal.Compare(a.Message, b.Message);
+            });
         }
 
         var analyses = new List<CardAnalysis>(builds.Count);

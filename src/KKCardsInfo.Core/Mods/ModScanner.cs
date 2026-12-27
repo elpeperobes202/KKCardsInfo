@@ -16,13 +16,32 @@ public static class ModScanner
 
     public static ModSet ScanFolders(IEnumerable<string> folders, CancellationToken cancellationToken = default, IProgress<ModScanProgress>? progress = null)
     {
-        var roots = folders
-            .Where(f => !string.IsNullOrWhiteSpace(f))
-            .Select(Path.GetFullPath)
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToList();
-
         var diagnostics = new List<ModDiagnostic>();
+        var roots = new List<string>();
+        foreach (var folder in folders)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (string.IsNullOrWhiteSpace(folder))
+                continue;
+
+            try
+            {
+                var fullPath = Path.GetFullPath(folder);
+                if (!roots.Contains(fullPath, StringComparer.OrdinalIgnoreCase))
+                    roots.Add(fullPath);
+            }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException or System.Security.SecurityException)
+            {
+                diagnostics.Add(new ModDiagnostic
+                {
+                    FilePath = folder,
+                    Kind = ModDiagnosticKind.Other,
+                    Severity = ModDiagnosticSeverity.Warning,
+                    Message = $"Invalid mods folder path: {ex.Message}"
+                });
+            }
+        }
+
         var candidateFiles = new List<(string Root, string Path, bool Disabled)>();
 
         foreach (var root in roots)
@@ -57,7 +76,7 @@ public static class ModScanner
                         candidateFiles.Add((root, file, disabled));
                 }
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (ex is not OutOfMemoryException and not OperationCanceledException)
             {
                 diagnostics.Add(new ModDiagnostic
                 {
@@ -108,6 +127,124 @@ public static class ModScanner
             ScannedAtUtc = DateTime.UtcNow
         };
     }
+
+    public static ModMergeResult MergeAddition(ModSet existing, ModSet incoming)
+    {
+        ArgumentNullException.ThrowIfNull(existing);
+        ArgumentNullException.ThrowIfNull(incoming);
+
+        var skipped = new List<SkippedMod>();
+        var existingPaths = new HashSet<string>(existing.Mods.Select(m => m.FilePath), StringComparer.OrdinalIgnoreCase);
+        var existingNonDisabled = existing.Mods.Where(m => !m.IsDisabled).ToList();
+        var merged = existing.Mods.Select(Clone).ToList();
+        var skippedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var candidate in incoming.Mods)
+        {
+            if (existingPaths.Contains(candidate.FilePath))
+            {
+                var existingCopy = existing.Mods.First(m =>
+                    string.Equals(m.FilePath, candidate.FilePath, StringComparison.OrdinalIgnoreCase));
+                skipped.Add(ToSkipped(candidate, existingCopy.FilePath));
+                skippedPaths.Add(candidate.FilePath);
+                continue;
+            }
+
+            if (!candidate.IsDisabled)
+            {
+                var existingMatch = existingNonDisabled.FirstOrDefault(m =>
+                    string.Equals(m.Guid.Trim(), candidate.Guid.Trim(), StringComparison.OrdinalIgnoreCase) &&
+                    ManifestVersionComparer.CompareVersions(m.Version, candidate.Version) == 0);
+                if (existingMatch != null)
+                {
+                    skipped.Add(ToSkipped(candidate, existingMatch.FilePath));
+                    skippedPaths.Add(candidate.FilePath);
+                    continue;
+                }
+            }
+
+            merged.Add(Clone(candidate));
+        }
+
+        var roots = existing.Roots
+            .Concat(incoming.Roots)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        var diagnostics = existing.Diagnostics
+            .Where(d => d.Kind != ModDiagnosticKind.Duplicate)
+            .Concat(incoming.Diagnostics.Where(d =>
+                d.Kind != ModDiagnosticKind.Duplicate &&
+                !skippedPaths.Contains(d.FilePath)))
+            .ToList();
+
+        ResolveDuplicates(merged, diagnostics);
+
+        var allSkipped = existing.SkippedMods.Concat(skipped).ToList();
+        return new ModMergeResult
+        {
+            Set = new ModSet
+            {
+                Roots = roots,
+                Mods = merged,
+                Diagnostics = diagnostics,
+                SkippedMods = allSkipped,
+                ScannedAtUtc = DateTime.UtcNow
+            },
+            Skipped = skipped
+        };
+    }
+
+    public static ModSet RemoveMods(ModSet existing, IEnumerable<string> removedFilePaths)
+    {
+        ArgumentNullException.ThrowIfNull(existing);
+        var removed = new HashSet<string>(removedFilePaths, StringComparer.OrdinalIgnoreCase);
+        if (removed.Count == 0)
+            return existing;
+
+        var mods = existing.Mods
+            .Where(m => !removed.Contains(m.FilePath))
+            .Select(Clone)
+            .ToList();
+
+        var diagnostics = existing.Diagnostics
+            .Where(d => d.Kind != ModDiagnosticKind.Duplicate && !removed.Contains(d.FilePath))
+            .ToList();
+
+        ResolveDuplicates(mods, diagnostics);
+
+        return new ModSet
+        {
+            Roots = existing.Roots,
+            Mods = mods,
+            Diagnostics = diagnostics,
+            SkippedMods = existing.SkippedMods,
+            ScannedAtUtc = DateTime.UtcNow
+        };
+    }
+
+    private static SkippedMod ToSkipped(ModInfo skipped, string existingPath) =>
+        new(skipped.Guid, skipped.Name, skipped.Version, skipped.FilePath, skipped.RelativePath, existingPath);
+
+    private static ModInfo Clone(ModInfo mod) => new()
+    {
+        Guid = mod.Guid,
+        Name = mod.Name,
+        Version = mod.Version,
+        Author = mod.Author,
+        Website = mod.Website,
+        Description = mod.Description,
+        Games = mod.Games,
+        Migrations = mod.Migrations,
+        FilePath = mod.FilePath,
+        RelativePath = mod.RelativePath,
+        FileSizeBytes = mod.FileSizeBytes,
+        LastWriteTimeUtc = mod.LastWriteTimeUtc,
+        IsDisabled = mod.IsDisabled,
+        IsActive = mod.IsActive,
+        ShadowedBy = mod.ShadowedBy,
+        Warnings = mod.Warnings
+    };
 
     public static bool IsModArchive(string path, out bool disabled)
     {

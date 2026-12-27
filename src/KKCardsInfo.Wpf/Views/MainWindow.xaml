@@ -404,19 +404,68 @@
 
                         <TabItem Header="{Binding UnusedTabHeader}">
                             <Grid Margin="4,6,4,4">
-                                <DataGrid ItemsSource="{Binding UnusedMods}">
-                                    <DataGrid.Columns>
-                                        <DataGridTextColumn Header="Mod" Binding="{Binding DisplayName, Mode=OneWay}" ElementStyle="{StaticResource CellText}" Width="1.6*"/>
-                                        <DataGridTextColumn Header="Version" Binding="{Binding Version, Mode=OneWay}" ElementStyle="{StaticResource CellText}" Width="80"/>
-                                        <DataGridTextColumn Header="GUID" Binding="{Binding Guid, Mode=OneWay}" ElementStyle="{StaticResource CellText}" Width="1.7*"/>
-                                        <DataGridTextColumn Header="Games" Binding="{Binding Games, Mode=OneWay}" ElementStyle="{StaticResource CellText}" Width="1.3*"/>
-                                        <DataGridTextColumn Header="File" Binding="{Binding RelativePath, Mode=OneWay}" ElementStyle="{StaticResource CellText}" Width="2.2*"/>
-                                    </DataGrid.Columns>
-                                </DataGrid>
-                                <TextBlock Panel.ZIndex="1"
-                                           Text="{Binding EmptyUnusedText}"
-                                           Style="{StaticResource EmptyHintText}"
-                                           Visibility="{Binding HasUnusedMods, Converter={StaticResource InverseBoolToVisibility}}"/>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="*"/>
+                                </Grid.RowDefinitions>
+                                <Border Grid.Row="0"
+                                        Background="{StaticResource InfoBannerBrush}"
+                                        BorderBrush="{StaticResource InfoBorderBrush}"
+                                        BorderThickness="1"
+                                        CornerRadius="6"
+                                        Padding="10,7"
+                                        Margin="0,0,0,6">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0"
+                                                   TextWrapping="Wrap"
+                                                   FontSize="12"
+                                                   Foreground="#BBD7FF"
+                                                   VerticalAlignment="Center"
+                                                   Text="Select mods like in File Explorer (click, Ctrl+click, Shift+click, Ctrl+A). Cleanup requires loaded cards and a completed analysis."/>
+                                        <StackPanel Grid.Column="1"
+                                                    Orientation="Horizontal"
+                                                    VerticalAlignment="Center"
+                                                    Margin="12,0,0,0">
+                                            <TextBlock Text="{Binding SelectedUnusedSummary}"
+                                                       FontSize="12"
+                                                       Foreground="{StaticResource MutedBrush}"
+                                                       VerticalAlignment="Center"
+                                                       Margin="0,0,10,0"/>
+                                            <Button Content="Move to unusedMods"
+                                                    Style="{StaticResource SecondaryButton}"
+                                                    Command="{Binding MoveSelectedUnusedCommand}"
+                                                    IsEnabled="{Binding CanCleanupUnused}"
+                                                    Margin="0,0,6,0"/>
+                                            <Button Content="Delete (Recycle Bin)"
+                                                    Style="{StaticResource DangerButton}"
+                                                    Command="{Binding DeleteSelectedUnusedCommand}"
+                                                    IsEnabled="{Binding CanCleanupUnused}"/>
+                                        </StackPanel>
+                                    </Grid>
+                                </Border>
+                                <Grid Grid.Row="1">
+                                    <DataGrid x:Name="UnusedModsGrid"
+                                              ItemsSource="{Binding UnusedMods}"
+                                              SelectionMode="Extended"
+                                              SelectionUnit="FullRow"
+                                              SelectionChanged="UnusedModsGrid_SelectionChanged">
+                                        <DataGrid.Columns>
+                                            <DataGridTextColumn Header="Mod" Binding="{Binding DisplayName, Mode=OneWay}" ElementStyle="{StaticResource CellText}" Width="1.6*"/>
+                                            <DataGridTextColumn Header="Version" Binding="{Binding Version, Mode=OneWay}" ElementStyle="{StaticResource CellText}" Width="80"/>
+                                            <DataGridTextColumn Header="GUID" Binding="{Binding Guid, Mode=OneWay}" ElementStyle="{StaticResource CellText}" Width="1.7*"/>
+                                            <DataGridTextColumn Header="Games" Binding="{Binding Games, Mode=OneWay}" ElementStyle="{StaticResource CellText}" Width="1.3*"/>
+                                            <DataGridTextColumn Header="File" Binding="{Binding RelativePath, Mode=OneWay}" ElementStyle="{StaticResource CellText}" Width="2.2*"/>
+                                        </DataGrid.Columns>
+                                    </DataGrid>
+                                    <TextBlock Panel.ZIndex="1"
+                                               Text="{Binding EmptyUnusedText}"
+                                               Style="{StaticResource EmptyHintText}"
+                                               Visibility="{Binding HasUnusedMods, Converter={StaticResource InverseBoolToVisibility}}"/>
+                                </Grid>
                             </Grid>
                         </TabItem>
 
@@ -493,18 +542,50 @@
 
                         <TabItem Header="{Binding DiagnosticsTabHeader}">
                             <Grid Margin="4,6,4,4">
-                                <DataGrid ItemsSource="{Binding DiagnosticRows}">
-                                    <DataGrid.Columns>
-                                        <DataGridTextColumn Header="Severity" Binding="{Binding Severity, Mode=OneWay}" ElementStyle="{StaticResource CellText}" Width="80"/>
-                                        <DataGridTextColumn Header="Source" Binding="{Binding Source, Mode=OneWay}" ElementStyle="{StaticResource CellText}" Width="80"/>
-                                        <DataGridTextColumn Header="File" Binding="{Binding File, Mode=OneWay}" ElementStyle="{StaticResource CellText}" Width="1.4*"/>
-                                        <DataGridTextColumn Header="Message" Binding="{Binding Message, Mode=OneWay}" ElementStyle="{StaticResource CellText}" Width="3*"/>
-                                    </DataGrid.Columns>
-                                </DataGrid>
-                                <TextBlock Panel.ZIndex="1"
-                                           Text="No diagnostics. Everything loaded cleanly."
-                                           Style="{StaticResource EmptyHintText}"
-                                           Visibility="{Binding HasDiagnostics, Converter={StaticResource InverseBoolToVisibility}}"/>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="*"/>
+                                    <RowDefinition Height="Auto"/>
+                                </Grid.RowDefinitions>
+                                <Grid Grid.Row="0">
+                                    <DataGrid ItemsSource="{Binding DiagnosticRows}"
+                                              SelectedItem="{Binding SelectedDiagnostic, Mode=TwoWay}">
+                                        <DataGrid.Columns>
+                                            <DataGridTextColumn Header="Severity" Binding="{Binding Severity, Mode=OneWay}" ElementStyle="{StaticResource CellText}" Width="80"/>
+                                            <DataGridTextColumn Header="Source" Binding="{Binding Source, Mode=OneWay}" ElementStyle="{StaticResource CellText}" Width="80"/>
+                                            <DataGridTextColumn Header="File" Binding="{Binding File, Mode=OneWay}" ElementStyle="{StaticResource CellText}" Width="1.4*"/>
+                                            <DataGridTextColumn Header="Message" Binding="{Binding Message, Mode=OneWay}" ElementStyle="{StaticResource CellText}" Width="3*"/>
+                                        </DataGrid.Columns>
+                                    </DataGrid>
+                                    <TextBlock Panel.ZIndex="1"
+                                               Text="No diagnostics. Everything loaded cleanly."
+                                               Style="{StaticResource EmptyHintText}"
+                                               Visibility="{Binding HasDiagnostics, Converter={StaticResource InverseBoolToVisibility}}"/>
+                                </Grid>
+                                <Border Grid.Row="1"
+                                        Background="{StaticResource SurfaceAltBrush}"
+                                        BorderBrush="{StaticResource BorderBrush}"
+                                        BorderThickness="1"
+                                        CornerRadius="6"
+                                        Padding="10,8"
+                                        Margin="0,8,0,0"
+                                        Visibility="{Binding HasSelectedDiagnostic, Converter={StaticResource BoolToVisibility}}">
+                                    <StackPanel>
+                                        <TextBlock FontSize="11.5"
+                                                   Foreground="{StaticResource MutedBrush}"
+                                                   TextTrimming="CharacterEllipsis">
+                                            <Run Text="{Binding SelectedDiagnostic.Severity, Mode=OneWay}"/><Run Text=" · "/><Run Text="{Binding SelectedDiagnostic.Source, Mode=OneWay}"/><Run Text=" · "/><Run Text="{Binding SelectedDiagnostic.File, Mode=OneWay}"/>
+                                        </TextBlock>
+                                        <TextBox Style="{StaticResource ScrollableTextBox}"
+                                                 IsReadOnly="True"
+                                                 Text="{Binding SelectedDiagnostic.Message, Mode=OneWay}"
+                                                 TextWrapping="Wrap"
+                                                 AcceptsReturn="True"
+                                                 VerticalContentAlignment="Top"
+                                                 MinHeight="72"
+                                                 MaxHeight="130"
+                                                 Margin="0,6,0,0"/>
+                                    </StackPanel>
+                                </Border>
                             </Grid>
                         </TabItem>
                     </TabControl>

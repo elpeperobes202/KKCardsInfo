@@ -94,9 +94,24 @@ public sealed class ModSet
     public IReadOnlyList<string> Roots { get; init; } = Array.Empty<string>();
     public IReadOnlyList<ModInfo> Mods { get; init; } = Array.Empty<ModInfo>();
     public IReadOnlyList<ModDiagnostic> Diagnostics { get; init; } = Array.Empty<ModDiagnostic>();
+    public IReadOnlyList<SkippedMod> SkippedMods { get; init; } = Array.Empty<SkippedMod>();
     public DateTime ScannedAtUtc { get; init; }
 
     public ModSetLookup BuildLookup() => new(Mods);
+}
+
+public sealed record SkippedMod(
+    string Guid,
+    string? Name,
+    string? Version,
+    string FilePath,
+    string? RelativePath,
+    string ExistingFilePath);
+
+public sealed class ModMergeResult
+{
+    public required ModSet Set { get; init; }
+    public IReadOnlyList<SkippedMod> Skipped { get; init; } = Array.Empty<SkippedMod>();
 }
 
 public sealed class ModSetLookup

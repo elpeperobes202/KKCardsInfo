@@ -2,17 +2,44 @@ namespace KKCardsInfo.Core.Cards;
 
 internal static class BytePatternScanner
 {
-    public static List<long> FindAll(Stream stream, long start, long end, IReadOnlyList<byte[]> patterns, CancellationToken cancellationToken, int chunkSize = 1024 * 1024)
-    {
-        var found = new HashSet<long>();
-        if (patterns.Count == 0 || end <= start)
-            return new List<long>();
+    public const int DefaultChunkSize = 4 * 1024 * 1024;
 
-        var maxPatternLength = patterns.Max(p => p.Length);
-        if (maxPatternLength == 0)
-            return new List<long>();
+    public static List<long>[] FindAllMany(
+        Stream stream,
+        long start,
+        long end,
+        IReadOnlyList<byte[]> patterns,
+        CancellationToken cancellationToken,
+        int chunkSize = DefaultChunkSize)
+    {
+        var results = new List<long>[patterns.Count];
+        for (var i = 0; i < results.Length; i++)
+            results[i] = new List<long>();
+
+        if (patterns.Count == 0 || end <= start)
+            return results;
+
+        var active = new List<(byte[] Pattern, int Index)>(patterns.Count);
+        var maxPatternLength = 0;
+        for (var i = 0; i < patterns.Count; i++)
+        {
+            var pattern = patterns[i];
+            if (pattern.Length == 0)
+                continue;
+            active.Add((pattern, i));
+            if (pattern.Length > maxPatternLength)
+                maxPatternLength = pattern.Length;
+        }
+
+        if (active.Count == 0)
+            return results;
+
+        if (chunkSize < 1)
+            throw new ArgumentOutOfRangeException(nameof(chunkSize));
 
         var window = new byte[chunkSize + maxPatternLength];
+        var lastFound = new long[patterns.Count];
+        Array.Fill(lastFound, start - 1);
         long position = start;
         var carry = 0;
 
@@ -27,19 +54,26 @@ internal static class BytePatternScanner
 
             var total = carry + read;
             var windowStart = position - carry;
+            var span = window.AsSpan(0, total);
 
-            for (var i = 0; i < total; i++)
+            foreach (var (pattern, index) in active)
             {
-                foreach (var pattern in patterns)
+                var offset = 0;
+                while (offset <= span.Length - pattern.Length)
                 {
-                    if (i + pattern.Length > total)
-                        continue;
-                    if (window.AsSpan(i, pattern.Length).SequenceEqual(pattern))
+                    var found = span.Slice(offset).IndexOf(pattern);
+                    if (found < 0)
+                        break;
+
+                    var actual = offset + found;
+                    var absolute = windowStart + actual;
+                    if (absolute >= start && absolute < end && absolute > lastFound[index])
                     {
-                        var absolute = windowStart + i;
-                        if (absolute >= start && absolute < end)
-                            found.Add(absolute);
+                        results[index].Add(absolute);
+                        lastFound[index] = absolute;
                     }
+
+                    offset = actual + 1;
                 }
             }
 
@@ -53,8 +87,6 @@ internal static class BytePatternScanner
             carry = keep;
         }
 
-        var results = found.ToList();
-        results.Sort();
         return results;
     }
 }

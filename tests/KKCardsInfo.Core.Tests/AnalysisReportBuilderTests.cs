@@ -277,6 +277,45 @@ public class AnalysisReportBuilderTests
     }
 
     [Fact]
+    public void Parallel_heuristic_scanning_preserves_each_cards_matches()
+    {
+        var paths = new List<string>();
+        try
+        {
+            var cards = new List<CardInfo>();
+            for (var i = 0; i < 4; i++)
+            {
+                var ext = Synthetic.ExtBlob(
+                    ("com.example.mysteryplugin", Synthetic.PluginData(1, ("note", $"raw com.example.heuristic{i}"))));
+                var path = Synthetic.WriteTempFile(Synthetic.BuildCharacterCard(name: $"Card {i}", extBlob: ext), $"card{i}.png");
+                paths.Add(path);
+                cards.Add(CardReader.ReadFile(path).Card!);
+            }
+
+            var mods = Enumerable.Range(0, 4)
+                .Select(i => Mod($"com.example.heuristic{i}", $"Heuristic {i}"))
+                .ToArray();
+
+            var report = AnalysisReportBuilder.Build(cards, ModSetOf(mods));
+
+            Assert.Equal(4, report.Cards.Count);
+            for (var i = 0; i < 4; i++)
+            {
+                var analysis = Assert.Single(report.Cards, c => c.Card.FileName == $"card{i}.png");
+                var possible = Assert.Single(analysis.PossibleReferences);
+                Assert.Equal($"com.example.heuristic{i}", possible.Guid);
+            }
+            Assert.Equal(4, report.PossibleReferences.Count);
+            Assert.Empty(report.MissingMods);
+        }
+        finally
+        {
+            foreach (var path in paths)
+                Synthetic.CleanupTempFile(path);
+        }
+    }
+
+    [Fact]
     public void Progress_is_reported_and_cancellation_is_honored()
     {
         var card = Card("A", CardGame.Koikatsu, Ref("com.example.a"));
