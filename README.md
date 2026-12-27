@@ -2,6 +2,9 @@
 > This is an AI-made program, although I reviewed it quite thoroughly during its development (all of it).
 
 A Windows desktop app that shows which Sideloader mods (zipmods) your Koikatsu and Koikatsu Sunshine character and scene cards need. It compares the cards with your mods folder and reports used, missing, disabled and unused mods.
+
+> [!WARNING]
+> Always review your unused mods before deleting them! Some important mods may not be detected by the program.
  
 > Koikatsu Sunshine support has had limited testing with real cards.
  
