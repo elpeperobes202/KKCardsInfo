@@ -17,10 +17,17 @@
 - When adding another mods folder, mods with the same GUID and version are skipped and reported.
  
 ## Possible references
- 
+
 - GUIDs shorter than 6 characters are ignored and matches must be token-delimited.
 - Non-UAR binary values of 64 KB or more are skipped.
 - Uses a chunked Aho-Corasick scan (dense table, with a sparse fallback above 32,768 states). Large mod libraries can use tens of megabytes.
+
+## Plugin-owned dependencies
+
+- Material Editor shader names are read from `<MaterialEditor><Shader Name="...">` in mod manifests and matched against `MaterialShaderList` (`ShaderName`) in cards/scenes/embedded characters.
+- Uncensor Selector / BetterPenetration body/penis/balls IDs are read from `<KK_UncensorSelector>` in mod manifests and matched against `BodyGUID`, `PenisGUID`, and `BallsGUID` in cards. Legacy `UncensorGUID` values use manifest `<migration>` entries.
+- `KK_UncensorSelector Base` is treated as base support and marked used when a card contains Uncensor Selector data.
+- Matching marks mods Used; unmatched built-in/default names and IDs are ignored, not reported as missing.
  
 ## Cleanup
  

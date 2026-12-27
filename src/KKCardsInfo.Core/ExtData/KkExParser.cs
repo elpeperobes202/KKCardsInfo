@@ -76,6 +76,7 @@ public static class KkExParser
         long availableLength,
         bool allowTruncated,
         Func<string, bool>? needsFullData = null,
+        Func<string, IReadOnlySet<string>?>? fieldsToCapture = null,
         CancellationToken cancellationToken = default)
     {
         var result = new KkExParseResult();
@@ -134,10 +135,12 @@ public static class KkExParser
                 }
 
                 var parseData = needsFullData == null || needsFullData(id);
+                var captureFields = parseData ? null : fieldsToCapture?.Invoke(id);
                 var entry = ParsePluginStream(
                     reader,
                     id,
                     parseData,
+                    captureFields,
                     result.Warnings,
                     parseData ? null : result.ScanSkipRanges,
                     offset,
@@ -165,6 +168,7 @@ public static class KkExParser
         MessagePackStreamReader reader,
         string id,
         bool parseData,
+        IReadOnlySet<string>? captureFields,
         List<string> warnings,
         List<FileByteRange>? skipRanges,
         long blockOffset,
@@ -205,6 +209,10 @@ public static class KkExParser
                         var value = reader.ReadValue(0);
                         data = NormalizeDataMap(value, warnings, id);
                     }
+                    else if (captureFields is { Count: > 0 })
+                    {
+                        ReadSelectedDataMap(reader, id, captureFields, data, onBinary, cancellationToken);
+                    }
                     else
                     {
                         reader.SkipValue(0, onBinary);
@@ -239,6 +247,10 @@ public static class KkExParser
                         var value = reader.ReadValue(0);
                         data = NormalizeDataMap(value, warnings, id);
                     }
+                    else if (captureFields is { Count: > 0 })
+                    {
+                        ReadSelectedDataMap(reader, id, captureFields, data, onBinary, cancellationToken);
+                    }
                     else
                     {
                         reader.SkipValue(0, onBinary);
@@ -258,6 +270,74 @@ public static class KkExParser
         reader.SkipPayload(token);
         warnings.Add($"Plugin '{id}' has an unexpected extended data payload.");
         return new PluginEntry { Id = id, Version = 0, DataValid = false };
+    }
+
+    private static void ReadSelectedDataMap(
+        MessagePackStreamReader reader,
+        string pluginId,
+        IReadOnlySet<string> fields,
+        Dictionary<string, object?> target,
+        Action<long, long>? onBinary,
+        CancellationToken cancellationToken)
+    {
+        var token = reader.ReadHeader();
+        if (token.Kind == MpTokenKind.Nil)
+            return;
+        if (token.Kind != MpTokenKind.Map)
+        {
+            SkipTokenValue(reader, token, onBinary);
+            return;
+        }
+
+        for (var i = 0L; i < token.Count; i++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var key = reader.ReadValue(0);
+            var keyName = key as string ?? Convert.ToString(key, CultureInfo.InvariantCulture);
+            if (!string.IsNullOrEmpty(keyName) && fields.Contains(keyName))
+            {
+                var value = reader.ReadValue(0);
+                target[keyName] = value;
+            }
+            else
+            {
+                reader.SkipValue(0, onBinary);
+            }
+        }
+    }
+
+    private static void SkipTokenValue(MessagePackStreamReader reader, MpToken token, Action<long, long>? onBinary)
+    {
+        switch (token.Kind)
+        {
+            case MpTokenKind.String:
+            case MpTokenKind.Bin:
+                if (token.Kind == MpTokenKind.Bin)
+                {
+                    var start = reader.Position;
+                    reader.Skip(token.Count);
+                    onBinary?.Invoke(start, token.Count);
+                }
+                else
+                {
+                    reader.Skip(token.Count);
+                }
+                break;
+            case MpTokenKind.Ext:
+                reader.Skip(1 + token.Count);
+                break;
+            case MpTokenKind.Array:
+                for (var i = 0L; i < token.Count; i++)
+                    reader.SkipValue(0, onBinary);
+                break;
+            case MpTokenKind.Map:
+                for (var i = 0L; i < token.Count; i++)
+                {
+                    reader.SkipValue(0, onBinary);
+                    reader.SkipValue(0, onBinary);
+                }
+                break;
+        }
     }
 
     private static PluginEntry? ParsePlugin(string id, object? value, List<string> warnings)

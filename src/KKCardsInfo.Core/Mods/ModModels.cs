@@ -50,6 +50,21 @@ public sealed record ModMigration(
     int? IdNew,
     string SourceModGuid);
 
+public enum UncensorSelectorCategory
+{
+    Body,
+    Penis,
+    Balls
+}
+
+public sealed record UncensorSelectorId(UncensorSelectorCategory Category, string Id);
+
+public sealed record UncensorSelectorMigration(
+    string GuidUncensor,
+    string? GuidBody,
+    string? GuidPenis,
+    string? GuidBalls);
+
 public sealed class ModInfo
 {
     public required string Guid { get; init; }
@@ -60,6 +75,10 @@ public sealed class ModInfo
     public string? Description { get; init; }
     public IReadOnlyList<string> Games { get; init; } = Array.Empty<string>();
     public IReadOnlyList<ModMigration> Migrations { get; init; } = Array.Empty<ModMigration>();
+    public IReadOnlyList<string> MaterialEditorShaderNames { get; init; } = Array.Empty<string>();
+    public IReadOnlyList<UncensorSelectorId> UncensorSelectorIds { get; init; } = Array.Empty<UncensorSelectorId>();
+    public IReadOnlyList<UncensorSelectorMigration> UncensorSelectorMigrations { get; init; } = Array.Empty<UncensorSelectorMigration>();
+    public bool IsUncensorSelectorBase { get; init; }
     public required string FilePath { get; init; }
     public required string RelativePath { get; init; }
     public long FileSizeBytes { get; init; }

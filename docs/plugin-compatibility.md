@@ -8,9 +8,12 @@ public plugin source where available.
 ## Reference model
 
 - **Authoritative structured references:** `com.bepis.sideloader.universalautoresolver`
-  (and legacy `EC.Core.Sideloader.UniversalAutoResolver`). These are the only
-  fields counted as **Used**, **Used via migration**, **Missing**, **Disabled**,
-  or **Game mismatch**.
+  (and legacy `EC.Core.Sideloader.UniversalAutoResolver`), plus verified
+  plugin-owned dependency definitions declared by mods (Material Editor shader
+  names and Uncensor Selector body/penis/balls IDs, including BetterPenetration
+  variants). These are counted as **Used**, **Used via migration**, **Missing**,
+  **Disabled**, or **Game mismatch**. Unmatched plugin-owned names/IDs (built-in
+  shaders, `Default.Body.*`, etc.) are ignored rather than reported as missing.
 - **Plugin IDs:** every other KKEx plugin ID/version is listed separately and
   is never checked as a missing mod.
 - **Possible references:** a separate raw-GUID heuristic search. Matches are
@@ -33,14 +36,24 @@ public plugin source where available.
 - Verified as the only plugin containing authoritative zipmod GUID dependencies
   in the reviewed corpus.
 
-### `com.deathweasel.bepinex.uncensorselector`
+### `com.deathweasel.bepinex.uncensorselector` and BetterPenetration
 
-- Stores `BodyGUID`, `PenisGUID`, and `BallsGUID` in extended data.
-- These are **uncensor manifest selection IDs**, read from the plugin's own
-  uncensor XML (`BodyData`, `PenisData`, `BallsData`), not Sideloader/zipmod
-  GUIDs.
-- Examples observed: `Default.Body.Male`, `SoS`, `balls.color_match_big`.
-- Treated as plugin-only data; never checked as missing mods.
+- Stores `BodyGUID`, `PenisGUID`, and `BallsGUID` (and legacy `UncensorGUID`)
+  in extended data.
+- Mod manifests declare `<KK_UncensorSelector><body|penis|balls><guid>...`
+  entries. KKCardsInfo reads those definitions from root `manifest.xml`, matches
+  them by category against the card fields, and marks the matching loaded mod
+  **Used** with source **Uncensor Selector** in the References tab.
+- BetterPenetration body/penis/balls variants use the same Uncensor Selector
+  manifest definitions, so they are matched through the same mechanism.
+- Legacy `UncensorGUID` values are resolved through `<migration>` entries in
+  manifests (for example the `KK_UncensorSelector Base` mod).
+- `KK_UncensorSelector Base` is marked used as base support whenever a loaded
+  card contains Uncensor Selector data.
+- Built-in/default IDs such as `Default.Body.Male` that match no loaded mod are
+  ignored and never reported as missing.
+- When multiple loaded mods declare the same used selector ID, all matching
+  loaded mods are marked Used conservatively.
 
 ### `org.njaecha.plugins.treenodenaming`
 
@@ -69,22 +82,37 @@ public plugin source where available.
   accessory/source metadata.
 - Kept as plugin-only metadata; not promoted to structured dependencies.
 
+### Material Editor shader dependencies
+
+- Shader mods declare their shaders in root `manifest.xml` as
+  `<MaterialEditor><Shader Name="...">`.
+- Cards, scenes, and embedded characters store assigned shaders in Material
+  Editor's `MaterialShaderList` data (`ShaderName`).
+- KKCardsInfo reads only `MaterialShaderList` through selective streaming
+  parsing and matches those shader names against loaded mods' manifest
+  definitions. Matches mark the mod **Used** with source **Material Editor
+  shader**; unmatched/built-in shader names are ignored.
+- If multiple loaded mods declare the same used shader name, all matching
+  loaded mods are marked Used conservatively.
+
 ### Texture and binary-data plugins
 
 The following plugins store embedded textures, serialized plugin state, or
-free-form blobs and are not dependency sources. Their large values are skipped
-by the streaming KKEx parser when extracting UAR references:
+free-form blobs that are not dependency sources. Their large values are skipped
+by the streaming KKEx parser:
 
 - `com.deathweasel.bepinex.materialeditor` (`TextureDictionary`, material
-  property blobs; observed up to ~570 MB inside an embedded character)
+  property blobs; observed up to ~570 MB inside an embedded character). Only
+  its manifest shader definitions and `MaterialShaderList` are used for
+  dependency matching.
 - `KSOX` / `KCOX` (Koi overlay texture storage, `_TextureID_*`, `Lookup`,
   `Overlays`)
 - `com.deathweasel.bepinex.studioimageembed` (`FrameData`, `BGData`)
 - `vnge_*`, `timeline`, `kkpe`, `Additional_Card_Info`, `KKVMDPlayExtSave`,
   `PluginListTool`, `madevil.kk.ca`, and similar metadata containers
 
-These remain listed in Other plugins but their contents are not treated as mod
-dependencies.
+These remain listed in Other plugins but their embedded contents are not
+treated as mod dependencies.
 
 ### Other metadata-only fields
 

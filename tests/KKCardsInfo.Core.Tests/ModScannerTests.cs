@@ -475,6 +475,70 @@ public class ModScannerTests
         }
     }
 
+    [Fact]
+    public void Parses_material_editor_shaders_and_uncensor_selector_definitions()
+    {
+        var root = Synthetic.CreateTempFolder();
+        try
+        {
+            var extra =
+                "<MaterialEditor>" +
+                "<Shader Name=\"Az/Fur\" />" +
+                "<Shader Name=\"Az/Other\" />" +
+                "<Shader Name=\"az/fur\" />" +
+                "</MaterialEditor>" +
+                "<KK_UncensorSelector>" +
+                "<body><guid>SAC.innie</guid><displayName>Innie</displayName></body>" +
+                "<penis><guid>SoS</guid><displayName>SoS</displayName></penis>" +
+                "<balls><guid>balls.color_match</guid></balls>" +
+                "<migration><guidUncensor>Old.Guid</guidUncensor><guidBody>SAC.innie</guidBody><guidPenis>SoS</guidPenis></migration>" +
+                "</KK_UncensorSelector>";
+            WriteMod(Path.Combine(root, "special.zipmod"), Manifest("com.example.special", version: "1.0", extraXml: extra));
+
+            var mod = Assert.Single(ModScanner.ScanFolder(root).Mods);
+
+            Assert.Equal(new[] { "Az/Fur", "Az/Other" }, mod.MaterialEditorShaderNames);
+            Assert.Equal(3, mod.UncensorSelectorIds.Count);
+            Assert.Contains(mod.UncensorSelectorIds, i => i.Category == UncensorSelectorCategory.Body && i.Id == "SAC.innie");
+            Assert.Contains(mod.UncensorSelectorIds, i => i.Category == UncensorSelectorCategory.Penis && i.Id == "SoS");
+            Assert.Contains(mod.UncensorSelectorIds, i => i.Category == UncensorSelectorCategory.Balls && i.Id == "balls.color_match");
+            var migration = Assert.Single(mod.UncensorSelectorMigrations);
+            Assert.Equal("Old.Guid", migration.GuidUncensor);
+            Assert.Equal("SAC.innie", migration.GuidBody);
+            Assert.Equal("SoS", migration.GuidPenis);
+            Assert.Null(migration.GuidBalls);
+            Assert.False(mod.IsUncensorSelectorBase);
+        }
+        finally
+        {
+            Synthetic.CleanupTempFolder(root);
+        }
+    }
+
+    [Fact]
+    public void Detects_uncensor_selector_base_mod()
+    {
+        var root = Synthetic.CreateTempFolder();
+        try
+        {
+            var extra =
+                "<KK_UncensorSelector>" +
+                "<migration><guidUncensor>Old.Guid</guidUncensor><guidBody>Default.Body.Male</guidBody></migration>" +
+                "</KK_UncensorSelector>";
+            WriteMod(Path.Combine(root, "base.zipmod"), Manifest("KK_UncensorSelector.Base", version: "1.1", extraXml: extra));
+
+            var mod = Assert.Single(ModScanner.ScanFolder(root).Mods);
+
+            Assert.True(mod.IsUncensorSelectorBase);
+            Assert.Empty(mod.UncensorSelectorIds);
+            Assert.Single(mod.UncensorSelectorMigrations);
+        }
+        finally
+        {
+            Synthetic.CleanupTempFolder(root);
+        }
+    }
+
     [Theory]
     [InlineData("a.zipmod", true, false)]
     [InlineData("a.ZIP", true, false)]
@@ -500,7 +564,8 @@ public class ModScannerTests
         string? schema = "1",
         string? author = null,
         string? website = null,
-        string? description = null)
+        string? description = null,
+        string? extraXml = null)
     {
         var builder = new StringBuilder();
         builder.Append("<manifest");
@@ -521,6 +586,8 @@ public class ModScannerTests
         }
         if (migrations != null)
             builder.Append(migrations);
+        if (extraXml != null)
+            builder.Append(extraXml);
         builder.Append("</manifest>");
         return builder.ToString();
     }

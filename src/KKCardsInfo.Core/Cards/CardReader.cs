@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Text;
 using KKCardsInfo.Core.Common;
 using KKCardsInfo.Core.ExtData;
+using KKCardsInfo.Core.Mods;
 using KKCardsInfo.Core.Studio;
 
 namespace KKCardsInfo.Core.Cards;
@@ -26,6 +27,10 @@ internal sealed class CharacterPayload
     public List<ModReference> References { get; init; } = new();
     public List<PluginInfo> OtherPlugins { get; init; } = new();
     public List<FileByteRange> ScanSkipRanges { get; init; } = new();
+    public List<string> MaterialEditorShaderNames { get; init; } = new();
+    public List<UncensorSelectorId> UncensorSelectorIds { get; init; } = new();
+    public List<string> LegacyUncensorGuids { get; init; } = new();
+    public bool HasUncensorSelectorData { get; init; }
     public List<string> Warnings { get; init; } = new();
 }
 
@@ -208,6 +213,10 @@ public static class CardReader
             References = payload.References,
             OtherPlugins = payload.OtherPlugins,
             HeuristicSkipRanges = payload.ScanSkipRanges,
+            MaterialEditorShaderNames = payload.MaterialEditorShaderNames,
+            UncensorSelectorIds = payload.UncensorSelectorIds,
+            LegacyUncensorGuids = payload.LegacyUncensorGuids,
+            HasUncensorSelectorData = payload.HasUncensorSelectorData,
             FormatVersion = payload.FormatVersion,
             Warnings = warnings
         };
@@ -270,6 +279,43 @@ public static class CardReader
         var references = new List<ModReference>();
         var otherPlugins = new List<PluginInfo>();
         var scanSkipRanges = new List<FileByteRange>();
+        var shaderNames = new List<string>();
+        var shaderSeen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var uncensorIds = new List<UncensorSelectorId>();
+        var uncensorSeen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var legacyUncensorGuids = new List<string>();
+        var legacyUncensorSeen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var hasUncensorSelectorData = false;
+
+        void AddShaderNames(IEnumerable<string> names)
+        {
+            foreach (var name in names)
+            {
+                var trimmed = name.Trim();
+                if (trimmed.Length > 0 && shaderSeen.Add(trimmed))
+                    shaderNames.Add(trimmed);
+            }
+        }
+
+        void AddUncensorIds(IEnumerable<UncensorSelectorId> ids)
+        {
+            foreach (var id in ids)
+            {
+                if (uncensorSeen.Add($"{id.Category}:{id.Id}"))
+                    uncensorIds.Add(id);
+            }
+        }
+
+        void AddLegacyUncensorGuids(IEnumerable<string> guids)
+        {
+            foreach (var guid in guids)
+            {
+                var trimmed = guid.Trim();
+                if (trimmed.Length > 0 && legacyUncensorSeen.Add(trimmed))
+                    legacyUncensorGuids.Add(trimmed);
+            }
+        }
+
         if (sceneExt != null)
         {
             scanSkipRanges.AddRange(sceneExt.ScanSkipRanges);
@@ -278,6 +324,11 @@ public static class CardReader
             references.AddRange(sceneRefs.References);
             warnings.AddRange(sceneRefs.Warnings);
             otherPlugins.AddRange(UniversalAutoResolverData.GetOtherPlugins(sceneExt));
+            AddShaderNames(MaterialEditorData.ExtractShaderNames(sceneExt, warnings));
+            var sceneUncensor = UncensorSelectorData.Extract(sceneExt);
+            hasUncensorSelectorData |= sceneUncensor.HasPluginData;
+            AddUncensorIds(sceneUncensor.Ids);
+            AddLegacyUncensorGuids(sceneUncensor.LegacyGuids);
         }
 
         var embeddedCharacters = 0;
@@ -332,6 +383,10 @@ public static class CardReader
                 warnings.AddRange(charPayload.Warnings.Select(w => $"Embedded character #{number}: {w}"));
                 otherPlugins.AddRange(charPayload.OtherPlugins);
                 scanSkipRanges.AddRange(charPayload.ScanSkipRanges);
+                AddShaderNames(charPayload.MaterialEditorShaderNames);
+                AddUncensorIds(charPayload.UncensorSelectorIds);
+                AddLegacyUncensorGuids(charPayload.LegacyUncensorGuids);
+                hasUncensorSelectorData |= charPayload.HasUncensorSelectorData;
             }
             catch (Exception ex) when (ex is not OutOfMemoryException and not OperationCanceledException)
             {
@@ -361,6 +416,10 @@ public static class CardReader
             References = references,
             OtherPlugins = distinctPlugins,
             HeuristicSkipRanges = scanSkipRanges,
+            MaterialEditorShaderNames = shaderNames,
+            UncensorSelectorIds = uncensorIds,
+            LegacyUncensorGuids = legacyUncensorGuids,
+            HasUncensorSelectorData = hasUncensorSelectorData,
             FormatVersion = version,
             Warnings = warnings
         };
@@ -470,6 +529,7 @@ public static class CardReader
             actualAvailable,
             allowTruncated: truncated,
             needsFullData: UniversalAutoResolverData.IsUarId,
+            fieldsToCapture: KnownPluginData.GetFieldsToCapture,
             cancellationToken: cancellationToken);
 
         if (!parsed.RootMapRecognized)
@@ -555,7 +615,8 @@ public static class CardReader
                     kkexBlock.Size,
                     kkexAvailable,
                     allowTruncated: kkexTruncated,
-                    needsFullData: UniversalAutoResolverData.IsUarId);
+                    needsFullData: UniversalAutoResolverData.IsUarId,
+                    fieldsToCapture: KnownPluginData.GetFieldsToCapture);
                 MergeExt(ext, parsed);
             }
             else
@@ -592,6 +653,8 @@ public static class CardReader
         var extracted = UniversalAutoResolverData.ExtractCharacter(ext, origin);
         warnings.AddRange(ext.Warnings);
         warnings.AddRange(extracted.Warnings);
+        var materialShaderNames = MaterialEditorData.ExtractShaderNames(ext, warnings);
+        var uncensor = UncensorSelectorData.Extract(ext);
 
         var references = embedded
             ? extracted.References.Select(r => r with { Source = ReferenceSource.SceneCharacter, Context = origin }).ToList()
@@ -614,6 +677,10 @@ public static class CardReader
             References = references,
             OtherPlugins = otherPlugins,
             ScanSkipRanges = ext.ScanSkipRanges.ToList(),
+            MaterialEditorShaderNames = materialShaderNames,
+            UncensorSelectorIds = uncensor.Ids,
+            LegacyUncensorGuids = uncensor.LegacyGuids,
+            HasUncensorSelectorData = uncensor.HasPluginData,
             Warnings = warnings
         };
     }

@@ -28,6 +28,56 @@ public static class AnalysisReportBuilder
         var lookup = mods?.BuildLookup();
         var migrations = lookup != null ? BuildMigrationMap(lookup) : new Dictionary<string, List<MigrationEdge>>(StringComparer.OrdinalIgnoreCase);
         var usedModGuids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        var shaderModGuids = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+        var uncensorModGuids = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+        var uncensorMigrationsByOldGuid = new Dictionary<string, List<(string SourceModGuid, UncensorSelectorMigration Migration)>>(StringComparer.OrdinalIgnoreCase);
+        var uncensorBaseGuids = new List<string>();
+        if (mods != null)
+        {
+            foreach (var mod in mods.Mods)
+            {
+                foreach (var shader in mod.MaterialEditorShaderNames)
+                    AddDistinctGuid(shaderModGuids, shader.Trim(), mod.Guid);
+                foreach (var selector in mod.UncensorSelectorIds)
+                    AddDistinctGuid(uncensorModGuids, UncensorKey(selector.Category, selector.Id), mod.Guid);
+                foreach (var migration in mod.UncensorSelectorMigrations)
+                {
+                    if (string.IsNullOrWhiteSpace(migration.GuidUncensor))
+                        continue;
+                    if (!uncensorMigrationsByOldGuid.TryGetValue(migration.GuidUncensor, out var entries))
+                    {
+                        entries = new List<(string, UncensorSelectorMigration)>();
+                        uncensorMigrationsByOldGuid[migration.GuidUncensor] = entries;
+                    }
+                    entries.Add((mod.Guid, migration));
+                }
+                if (mod.IsUncensorSelectorBase)
+                    AddDistinctGuid(uncensorBaseGuids, mod.Guid);
+            }
+        }
+
+        void AddUncensorReferences(List<ModReference> target, UncensorSelectorCategory category, string? selectorId)
+        {
+            var id = selectorId?.Trim();
+            if (string.IsNullOrEmpty(id))
+                return;
+            if (!uncensorModGuids.TryGetValue(UncensorKey(category, id), out var guids))
+                return;
+            var context = $"Uncensor Selector {CategoryLabel(category)} '{id}'";
+            foreach (var guid in guids)
+            {
+                target.Add(new ModReference(
+                    guid,
+                    StoredName: null,
+                    StoredAuthor: null,
+                    StoredWebsite: null,
+                    Source: ReferenceSource.UncensorSelector,
+                    Context: context,
+                    Property: context));
+            }
+        }
+
         var builds = new List<CardBuild>(cards.Count);
         var totalSteps = cards.Count * (runHeuristic ? 2 : 1);
         var processedSteps = 0;
@@ -36,7 +86,74 @@ public static class AnalysisReportBuilder
         {
             cancellationToken.ThrowIfCancellationRequested();
             var build = new CardBuild { Card = card };
-            foreach (var group in card.References.GroupBy(r => r.Guid.Trim(), StringComparer.OrdinalIgnoreCase))
+            var syntheticReferences = new List<ModReference>();
+
+            foreach (var shader in card.MaterialEditorShaderNames)
+            {
+                if (!shaderModGuids.TryGetValue(shader, out var guids))
+                    continue;
+                var context = $"Material Editor shader '{shader}'";
+                foreach (var guid in guids)
+                {
+                    syntheticReferences.Add(new ModReference(
+                        guid,
+                        StoredName: null,
+                        StoredAuthor: null,
+                        StoredWebsite: null,
+                        Source: ReferenceSource.MaterialEditorShader,
+                        Context: context,
+                        Property: shader));
+                }
+            }
+
+            foreach (var selector in card.UncensorSelectorIds)
+                AddUncensorReferences(syntheticReferences, selector.Category, selector.Id);
+
+            foreach (var legacyGuid in card.LegacyUncensorGuids)
+            {
+                if (uncensorMigrationsByOldGuid.TryGetValue(legacyGuid, out var migrationEntries))
+                {
+                    foreach (var (sourceModGuid, migration) in migrationEntries)
+                    {
+                        var context = $"Uncensor Selector migration '{legacyGuid}'";
+                        syntheticReferences.Add(new ModReference(
+                            sourceModGuid,
+                            StoredName: null,
+                            StoredAuthor: null,
+                            StoredWebsite: null,
+                            Source: ReferenceSource.UncensorSelector,
+                            Context: context,
+                            Property: legacyGuid));
+                        AddUncensorReferences(syntheticReferences, UncensorSelectorCategory.Body, migration.GuidBody);
+                        AddUncensorReferences(syntheticReferences, UncensorSelectorCategory.Penis, migration.GuidPenis);
+                        AddUncensorReferences(syntheticReferences, UncensorSelectorCategory.Balls, migration.GuidBalls);
+                    }
+                }
+                else
+                {
+                    AddUncensorReferences(syntheticReferences, UncensorSelectorCategory.Body, legacyGuid);
+                    AddUncensorReferences(syntheticReferences, UncensorSelectorCategory.Penis, legacyGuid);
+                    AddUncensorReferences(syntheticReferences, UncensorSelectorCategory.Balls, legacyGuid);
+                }
+            }
+
+            if (card.HasUncensorSelectorData)
+            {
+                foreach (var baseGuid in uncensorBaseGuids)
+                {
+                    syntheticReferences.Add(new ModReference(
+                        baseGuid,
+                        StoredName: null,
+                        StoredAuthor: null,
+                        StoredWebsite: null,
+                        Source: ReferenceSource.UncensorSelector,
+                        Context: "Uncensor Selector base support",
+                        Property: "base"));
+                }
+            }
+
+            var allOccurrences = card.References.Concat(syntheticReferences).ToList();
+            foreach (var group in allOccurrences.GroupBy(r => r.Guid.Trim(), StringComparer.OrdinalIgnoreCase))
             {
                 if (string.IsNullOrEmpty(group.Key))
                     continue;
@@ -72,7 +189,7 @@ public static class AnalysisReportBuilder
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var structural = new HashSet<string>(
-                    build.Card.References.Select(r => r.Guid.Trim()).Where(g => g.Length > 0),
+                    build.References.SelectMany(r => r.Occurrences).Select(r => r.Guid.Trim()).Where(g => g.Length > 0),
                     StringComparer.OrdinalIgnoreCase);
                 var workForCard = scanWork[build.Card.FilePath];
                 var cardScanned = new long[1];
@@ -257,6 +374,9 @@ public static class AnalysisReportBuilder
                 usedModGuids.Add(resolvedMod.Guid);
         }
 
+        if (detail == null)
+            detail = BuildSyntheticReferenceDetail(occurrences);
+
         var sourceCounts = occurrences
             .GroupBy(o => o.Source)
             .OrderBy(g => (int)g.Key)
@@ -376,6 +496,60 @@ public static class AnalysisReportBuilder
         }
 
         return map;
+    }
+
+    private static void AddDistinctGuid(Dictionary<string, List<string>> map, string key, string guid)
+    {
+        if (string.IsNullOrWhiteSpace(key) || string.IsNullOrWhiteSpace(guid))
+            return;
+        if (!map.TryGetValue(key, out var list))
+        {
+            list = new List<string>();
+            map[key] = list;
+        }
+        if (!list.Contains(guid, StringComparer.OrdinalIgnoreCase))
+            list.Add(guid);
+    }
+
+    private static void AddDistinctGuid(List<string> list, string guid)
+    {
+        if (!string.IsNullOrWhiteSpace(guid) && !list.Contains(guid, StringComparer.OrdinalIgnoreCase))
+            list.Add(guid);
+    }
+
+    private static string UncensorKey(UncensorSelectorCategory category, string id) =>
+        $"{(int)category}:{id.Trim()}";
+
+    private static string CategoryLabel(UncensorSelectorCategory category) => category switch
+    {
+        UncensorSelectorCategory.Body => "body",
+        UncensorSelectorCategory.Penis => "penis",
+        UncensorSelectorCategory.Balls => "balls",
+        _ => category.ToString()
+    };
+
+    private static string? BuildSyntheticReferenceDetail(IReadOnlyList<ModReference> occurrences)
+    {
+        var parts = new List<string>();
+        var shaderNames = occurrences
+            .Where(o => o.Source == ReferenceSource.MaterialEditorShader)
+            .Select(o => (o.Property ?? o.Context ?? string.Empty).Trim())
+            .Where(v => v.Length > 0)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        if (shaderNames.Count > 0)
+            parts.Add("Material Editor shader(s): " + string.Join(", ", shaderNames.Select(s => $"'{s}'")));
+
+        var uncensorLabels = occurrences
+            .Where(o => o.Source == ReferenceSource.UncensorSelector)
+            .Select(o => (o.Context ?? o.Property ?? string.Empty).Trim())
+            .Where(v => v.Length > 0)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        if (uncensorLabels.Count > 0)
+            parts.Add(string.Join("; ", uncensorLabels));
+
+        return parts.Count == 0 ? null : "Used via " + string.Join("; ", parts) + ".";
     }
 
     private static List<MissingModSummary> BuildMissingSummaries(IReadOnlyList<CardAnalysis> analyses)

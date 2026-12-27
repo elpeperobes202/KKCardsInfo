@@ -103,6 +103,40 @@ public class CharacterCardTests
     }
 
     [Fact]
+    public void Extracts_material_editor_shaders_and_uncensor_values_and_skips_texture_blob()
+    {
+        var textureBlob = new byte[128 * 1024];
+        textureBlob[0] = 0x89;
+        var ext = Synthetic.ExtBlob(
+            (Synthetic.MaterialEditorId, Synthetic.MaterialEditorPluginData("Az/TestShader", textureBlob)),
+            (Synthetic.UncensorSelectorId, Synthetic.UncensorSelectorPluginData(
+                bodyGuid: "Body.Test",
+                penisGuid: "Penis.Test",
+                ballsGuid: "Balls.Test",
+                legacyGuid: "Legacy.Test")));
+        var bytes = Synthetic.BuildCharacterCard(name: "Plugin Data", extBlob: ext);
+        var path = Synthetic.WriteTempFile(bytes);
+        try
+        {
+            var outcome = CardReader.ReadFile(path);
+            Assert.True(outcome.Success, string.Join("; ", outcome.Errors));
+            var card = outcome.Card!;
+            Assert.Equal("Az/TestShader", Assert.Single(card.MaterialEditorShaderNames));
+            Assert.True(card.HasUncensorSelectorData);
+            Assert.Equal(3, card.UncensorSelectorIds.Count);
+            Assert.Contains(card.UncensorSelectorIds, i => i.Category == KKCardsInfo.Core.Mods.UncensorSelectorCategory.Body && i.Id == "Body.Test");
+            Assert.Contains(card.UncensorSelectorIds, i => i.Category == KKCardsInfo.Core.Mods.UncensorSelectorCategory.Penis && i.Id == "Penis.Test");
+            Assert.Contains(card.UncensorSelectorIds, i => i.Category == KKCardsInfo.Core.Mods.UncensorSelectorCategory.Balls && i.Id == "Balls.Test");
+            Assert.Equal("Legacy.Test", Assert.Single(card.LegacyUncensorGuids));
+            Assert.Contains(card.HeuristicSkipRanges, r => r.Length >= 128 * 1024);
+        }
+        finally
+        {
+            Synthetic.CleanupTempFile(path);
+        }
+    }
+
+    [Fact]
     public void Streams_large_non_uar_plugin_data_while_keeping_uar_references()
     {
         var bigBlob = new byte[2 * 1024 * 1024];

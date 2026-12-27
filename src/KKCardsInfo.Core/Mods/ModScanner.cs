@@ -263,6 +263,10 @@ public static class ModScanner
         Description = mod.Description,
         Games = mod.Games,
         Migrations = mod.Migrations,
+        MaterialEditorShaderNames = mod.MaterialEditorShaderNames,
+        UncensorSelectorIds = mod.UncensorSelectorIds,
+        UncensorSelectorMigrations = mod.UncensorSelectorMigrations,
+        IsUncensorSelectorBase = mod.IsUncensorSelectorBase,
         FilePath = mod.FilePath,
         RelativePath = mod.RelativePath,
         FileSizeBytes = mod.FileSizeBytes,
@@ -322,6 +326,10 @@ public static class ModScanner
         string? description;
         List<string> games;
         List<ModMigration> migrations;
+        List<string> materialEditorShaderNames;
+        List<UncensorSelectorId> uncensorSelectorIds;
+        List<UncensorSelectorMigration> uncensorSelectorMigrations;
+        bool isUncensorSelectorBase;
         List<string> warnings;
 
         try
@@ -425,6 +433,11 @@ public static class ModScanner
                 .ToList();
 
             migrations = ParseMigrations(rootElement, guid, warnings);
+            materialEditorShaderNames = ParseMaterialEditorShaderNames(rootElement);
+            (uncensorSelectorIds, uncensorSelectorMigrations) = ParseUncensorSelectorDefinitions(rootElement);
+            isUncensorSelectorBase =
+                string.Equals(guid, "KK_UncensorSelector.Base", StringComparison.OrdinalIgnoreCase) ||
+                (uncensorSelectorMigrations.Count > 0 && uncensorSelectorIds.Count == 0);
 
             // Surface schema warnings and migration warnings that were collected above as diagnostics too.
             foreach (var warning in warnings)
@@ -453,6 +466,10 @@ public static class ModScanner
                 Description = description,
                 Games = games,
                 Migrations = migrations,
+                MaterialEditorShaderNames = materialEditorShaderNames,
+                UncensorSelectorIds = uncensorSelectorIds,
+                UncensorSelectorMigrations = uncensorSelectorMigrations,
+                IsUncensorSelectorBase = isUncensorSelectorBase,
                 FilePath = path,
                 RelativePath = relative,
                 FileSizeBytes = fileInfo.Length,
@@ -616,6 +633,69 @@ public static class ModScanner
                 });
             }
         }
+    }
+
+    private static List<string> ParseMaterialEditorShaderNames(XElement root)
+    {
+        var names = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var section in root.Elements().Where(e => e.Name.LocalName == "MaterialEditor"))
+        {
+            foreach (var shader in section.Descendants().Where(e => e.Name.LocalName == "Shader"))
+            {
+                var name = AttributeValue(shader, "Name")?.Trim();
+                if (!string.IsNullOrEmpty(name) && seen.Add(name))
+                    names.Add(name);
+            }
+        }
+        return names;
+    }
+
+    private static (List<UncensorSelectorId> Ids, List<UncensorSelectorMigration> Migrations) ParseUncensorSelectorDefinitions(XElement root)
+    {
+        var ids = new List<UncensorSelectorId>();
+        var migrations = new List<UncensorSelectorMigration>();
+        var seenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var section in root.Elements().Where(e => e.Name.LocalName == "KK_UncensorSelector"))
+        {
+            foreach (var entry in section.Elements())
+            {
+                var tag = entry.Name.LocalName;
+                if (tag is "body" or "penis" or "balls")
+                {
+                    var id = ChildValue(entry, "guid")?.Trim();
+                    if (string.IsNullOrEmpty(id))
+                        continue;
+                    var category = tag == "body"
+                        ? UncensorSelectorCategory.Body
+                        : tag == "penis"
+                            ? UncensorSelectorCategory.Penis
+                            : UncensorSelectorCategory.Balls;
+                    if (seenIds.Add($"{category}:{id}"))
+                        ids.Add(new UncensorSelectorId(category, id));
+                }
+                else if (tag == "migration")
+                {
+                    var oldGuid = ChildValue(entry, "guidUncensor")?.Trim();
+                    if (string.IsNullOrEmpty(oldGuid))
+                        continue;
+                    migrations.Add(new UncensorSelectorMigration(
+                        oldGuid,
+                        TrimmedOrNull(ChildValue(entry, "guidBody")),
+                        TrimmedOrNull(ChildValue(entry, "guidPenis")),
+                        TrimmedOrNull(ChildValue(entry, "guidBalls"))));
+                }
+            }
+        }
+
+        return (ids, migrations);
+    }
+
+    private static string? TrimmedOrNull(string? value)
+    {
+        var trimmed = value?.Trim();
+        return string.IsNullOrEmpty(trimmed) ? null : trimmed;
     }
 
     private static string? ChildValue(XElement root, string localName) =>

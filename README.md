@@ -33,6 +33,7 @@ Get `KKCardsInfo-1.0.0-win-x64.exe` from the [latest release](https://github.com
 - **Mod status:** Used, Used via migration, Missing, Disabled, Game mismatch or Not checked.
 - **Global summary:** total missing mods across all loaded cards, unused mods, loaded mods and diagnostics.
 - **Sideloader-like duplicate handling:** the higher version wins. Disabled archives are also detected.
+- **Plugin-owned dependencies:** Material Editor shader definitions and Uncensor Selector / BetterPenetration body/penis/balls IDs declared in mod manifests are matched against card data and counted as used; built-in/unmatched values are ignored.
 - **Possible references:** a separate, heuristic search for mod GUIDs stored elsewhere in a card. It never marks a mod as used or missing.
 - **Safe cleanup:** files that cannot be recycled are never deleted permanently without your confirmation.
 - **Search, progress and cancel** for large collections.

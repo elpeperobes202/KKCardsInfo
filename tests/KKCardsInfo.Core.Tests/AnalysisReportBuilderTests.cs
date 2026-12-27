@@ -381,6 +381,130 @@ public class AnalysisReportBuilderTests
     }
 
     [Fact]
+    public void Material_editor_and_uncensor_references_mark_matching_mods_used_and_protect_base()
+    {
+        var ext = Synthetic.ExtBlob(
+            (Synthetic.MaterialEditorId, Synthetic.MaterialEditorPluginData("Az/TestShader", new byte[128 * 1024])),
+            (Synthetic.UncensorSelectorId, Synthetic.UncensorSelectorPluginData(
+                bodyGuid: "Body.Test",
+                penisGuid: "Penis.Test",
+                ballsGuid: "Balls.Test")));
+        var bytes = Synthetic.BuildCharacterCard(name: "Plugin Dependencies", extBlob: ext);
+        var path = Synthetic.WriteTempFile(bytes);
+        try
+        {
+            var card = CardReader.ReadFile(path).Card!;
+            var shaderMod = Mod("mod.shader", "Shader Mod", materialEditorShaders: new[] { "Az/TestShader" });
+            var unusedShader = Mod("mod.shader.unused", "Unused Shader", materialEditorShaders: new[] { "Az/OtherShader" });
+            var bodyMod = Mod("mod.body", "Body Mod", uncensorIds: new[]
+            {
+                new UncensorSelectorId(UncensorSelectorCategory.Body, "Body.Test")
+            });
+            var penisMod = Mod("mod.penis", "Penis Mod", uncensorIds: new[]
+            {
+                new UncensorSelectorId(UncensorSelectorCategory.Penis, "Penis.Test")
+            });
+            var ballsMod = Mod("mod.balls", "Balls Mod", uncensorIds: new[]
+            {
+                new UncensorSelectorId(UncensorSelectorCategory.Balls, "Balls.Test")
+            });
+            var baseMod = Mod("mod.base", "Uncensor Base", uncensorBase: true);
+
+            var report = AnalysisReportBuilder.Build(
+                new[] { card },
+                ModSetOf(shaderMod, unusedShader, bodyMod, penisMod, ballsMod, baseMod));
+
+            var analysis = Assert.Single(report.Cards);
+            Assert.Equal(5, analysis.References.Count);
+            Assert.Equal(new[] { "mod.shader.unused" }, report.UnusedMods.Select(m => m.Guid).ToArray());
+            Assert.Empty(report.MissingMods);
+
+            var shaderRef = Assert.Single(analysis.References, r => r.Guid == "mod.shader");
+            Assert.Equal(ReferenceStatus.Used, shaderRef.Status);
+            Assert.Contains(shaderRef.SourceCounts, s => s.Source == ReferenceSource.MaterialEditorShader);
+            Assert.Contains("Az/TestShader", shaderRef.StatusDetail);
+
+            var bodyRef = Assert.Single(analysis.References, r => r.Guid == "mod.body");
+            Assert.Equal(ReferenceStatus.Used, bodyRef.Status);
+            Assert.Contains(bodyRef.SourceCounts, s => s.Source == ReferenceSource.UncensorSelector);
+            Assert.Contains("Body.Test", bodyRef.StatusDetail);
+
+            var baseRef = Assert.Single(analysis.References, r => r.Guid == "mod.base");
+            Assert.Equal(ReferenceStatus.Used, baseRef.Status);
+            Assert.Contains("base support", baseRef.StatusDetail, StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            Synthetic.CleanupTempFile(path);
+        }
+    }
+
+    [Fact]
+    public void Duplicate_shader_definitions_mark_all_matching_loaded_mods_used()
+    {
+        var ext = Synthetic.ExtBlob(
+            (Synthetic.MaterialEditorId, Synthetic.MaterialEditorPluginData("Shared/Shader")));
+        var bytes = Synthetic.BuildCharacterCard(name: "Shared Shader", extBlob: ext);
+        var path = Synthetic.WriteTempFile(bytes);
+        try
+        {
+            var card = CardReader.ReadFile(path).Card!;
+            var modA = Mod("mod.a", "Shader A", materialEditorShaders: new[] { "Shared/Shader" });
+            var modB = Mod("mod.b", "Shader B", materialEditorShaders: new[] { "shared/shader" });
+
+            var report = AnalysisReportBuilder.Build(new[] { card }, ModSetOf(modA, modB));
+
+            Assert.Empty(report.UnusedMods);
+            var analysis = Assert.Single(report.Cards);
+            Assert.Contains(analysis.References, r => r.Guid == "mod.a" && r.Status == ReferenceStatus.Used);
+            Assert.Contains(analysis.References, r => r.Guid == "mod.b" && r.Status == ReferenceStatus.Used);
+        }
+        finally
+        {
+            Synthetic.CleanupTempFile(path);
+        }
+    }
+
+    [Fact]
+    public void Legacy_uncensor_guid_uses_migration_and_marks_base_and_target_mods_used()
+    {
+        var ext = Synthetic.ExtBlob(
+            (Synthetic.UncensorSelectorId, Synthetic.UncensorSelectorPluginData(legacyGuid: "Old.Uncensor")));
+        var bytes = Synthetic.BuildCharacterCard(name: "Legacy Uncensor", extBlob: ext);
+        var path = Synthetic.WriteTempFile(bytes);
+        try
+        {
+            var card = CardReader.ReadFile(path).Card!;
+            var baseMod = Mod(
+                "mod.base",
+                "Uncensor Base",
+                uncensorBase: true,
+                uncensorMigrations: new[]
+                {
+                    new UncensorSelectorMigration("Old.Uncensor", "Body.Legacy", null, null)
+                });
+            var bodyMod = Mod(
+                "mod.body",
+                "Legacy Body",
+                uncensorIds: new[]
+                {
+                    new UncensorSelectorId(UncensorSelectorCategory.Body, "Body.Legacy")
+                });
+
+            var report = AnalysisReportBuilder.Build(new[] { card }, ModSetOf(baseMod, bodyMod));
+
+            Assert.Empty(report.UnusedMods);
+            var analysis = Assert.Single(report.Cards);
+            Assert.Contains(analysis.References, r => r.Guid == "mod.base" && r.Status == ReferenceStatus.Used);
+            Assert.Contains(analysis.References, r => r.Guid == "mod.body" && r.Status == ReferenceStatus.Used);
+        }
+        finally
+        {
+            Synthetic.CleanupTempFile(path);
+        }
+    }
+
+    [Fact]
     public void Progress_is_reported_and_cancellation_is_honored()
     {
         var card = Card("A", CardGame.Koikatsu, Ref("com.example.a"));
@@ -433,7 +557,11 @@ public class AnalysisReportBuilderTests
         string version = "1.0",
         bool disabled = false,
         string[]? games = null,
-        IReadOnlyList<ModMigration>? migrations = null)
+        IReadOnlyList<ModMigration>? migrations = null,
+        IReadOnlyList<string>? materialEditorShaders = null,
+        IReadOnlyList<UncensorSelectorId>? uncensorIds = null,
+        IReadOnlyList<UncensorSelectorMigration>? uncensorMigrations = null,
+        bool uncensorBase = false)
         => new()
         {
             Guid = guid,
@@ -441,6 +569,10 @@ public class AnalysisReportBuilderTests
             Version = version,
             Games = games ?? Array.Empty<string>(),
             Migrations = migrations ?? Array.Empty<ModMigration>(),
+            MaterialEditorShaderNames = materialEditorShaders ?? Array.Empty<string>(),
+            UncensorSelectorIds = uncensorIds ?? Array.Empty<UncensorSelectorId>(),
+            UncensorSelectorMigrations = uncensorMigrations ?? Array.Empty<UncensorSelectorMigration>(),
+            IsUncensorSelectorBase = uncensorBase,
             FilePath = $"/virtual/mods/{guid}.zipmod",
             RelativePath = $"{guid}.zipmod",
             IsDisabled = disabled,

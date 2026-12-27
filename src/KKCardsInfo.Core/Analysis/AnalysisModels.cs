@@ -36,6 +36,8 @@ public sealed class ReferenceGroup
         ReferenceSource.SceneFilter => "Filter",
         ReferenceSource.SceneRamp => "Ramp",
         ReferenceSource.SceneBgm => "BGM",
+        ReferenceSource.MaterialEditorShader => "Material Editor shader",
+        ReferenceSource.UncensorSelector => "Uncensor Selector",
         _ => source.ToString()
     };
 }
@@ -70,7 +72,7 @@ public sealed class CardAnalysis
     public int DisabledCount => References.Count(r => r.Status == ReferenceStatus.PresentDisabled);
     public int GameMismatchCount => References.Count(r => r.Status == ReferenceStatus.GameMismatch);
     public int WarningReferenceCount => DisabledCount + GameMismatchCount;
-    public int TotalOccurrences => Card.References.Count;
+    public int TotalOccurrences => References.Sum(r => r.OccurrenceCount);
 }
 
 public sealed class MissingModSummary

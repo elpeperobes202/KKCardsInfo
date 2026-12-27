@@ -11,6 +11,8 @@ internal static class Synthetic
     public const string MarkerKks = "【KoiKatuCharaSun】";
     public const string UarId = "com.bepis.sideloader.universalautoresolver";
     public const string UarLegacyId = "EC.Core.Sideloader.UniversalAutoResolver";
+    public const string MaterialEditorId = "com.deathweasel.bepinex.materialeditor";
+    public const string UncensorSelectorId = "com.deathweasel.bepinex.uncensorselector";
 
     public static readonly byte[] Png = Convert.FromBase64String(
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=");
@@ -76,6 +78,41 @@ internal static class Synthetic
 
     public static byte[] CharacterUarPluginData(params byte[][] resolveBlobs) =>
         PluginData(1, ("info", Mp.Arr(resolveBlobs.Select(b => (object?)b).ToArray())));
+
+    public static byte[] MaterialEditorPluginData(string shaderName, byte[]? textureDictionary = null)
+    {
+        var shaderBlob = Mp.Encode(Mp.Arr(Mp.Map(
+            ("ObjectType", 4),
+            ("CoordinateIndex", 0),
+            ("Slot", 0),
+            ("MaterialName", "test_material"),
+            ("ShaderName", shaderName),
+            ("ShaderNameOriginal", "orig_shader"),
+            ("RenderQueue", null),
+            ("RenderQueueOriginal", null))));
+        return PluginData(
+            0,
+            ("TextureDictionary", textureDictionary ?? Array.Empty<byte>()),
+            ("MaterialShaderList", shaderBlob));
+    }
+
+    public static byte[] UncensorSelectorPluginData(
+        string? bodyGuid = null,
+        string? penisGuid = null,
+        string? ballsGuid = null,
+        string? legacyGuid = null)
+    {
+        var entries = new List<(object? Key, object? Value)>
+        {
+            ("DisplayPenis", false),
+            ("DisplayBalls", false)
+        };
+        if (bodyGuid != null) entries.Add(("BodyGUID", bodyGuid));
+        if (penisGuid != null) entries.Add(("PenisGUID", penisGuid));
+        if (ballsGuid != null) entries.Add(("BallsGUID", ballsGuid));
+        if (legacyGuid != null) entries.Add(("UncensorGUID", legacyGuid));
+        return PluginData(2, entries.ToArray());
+    }
 
     public static byte[] SceneUarPluginData(
         byte[][]? itemInfo = null,

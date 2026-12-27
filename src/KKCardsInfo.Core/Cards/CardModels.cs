@@ -1,4 +1,5 @@
 using KKCardsInfo.Core.Common;
+using KKCardsInfo.Core.Mods;
 
 namespace KKCardsInfo.Core.Cards;
 
@@ -24,7 +25,9 @@ public enum ReferenceSource
     SceneMap,
     SceneFilter,
     SceneRamp,
-    SceneBgm
+    SceneBgm,
+    MaterialEditorShader,
+    UncensorSelector
 }
 
 public enum ReferenceStatus
@@ -66,6 +69,10 @@ public sealed class CardInfo
     public IReadOnlyList<ModReference> References { get; init; } = Array.Empty<ModReference>();
     public IReadOnlyList<PluginInfo> OtherPlugins { get; init; } = Array.Empty<PluginInfo>();
     public IReadOnlyList<FileByteRange> HeuristicSkipRanges { get; init; } = Array.Empty<FileByteRange>();
+    public IReadOnlyList<string> MaterialEditorShaderNames { get; init; } = Array.Empty<string>();
+    public IReadOnlyList<UncensorSelectorId> UncensorSelectorIds { get; init; } = Array.Empty<UncensorSelectorId>();
+    public IReadOnlyList<string> LegacyUncensorGuids { get; init; } = Array.Empty<string>();
+    public bool HasUncensorSelectorData { get; init; }
     public string? FormatVersion { get; init; }
     public IReadOnlyList<string> Warnings { get; init; } = Array.Empty<string>();
 
