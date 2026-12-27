@@ -8,7 +8,7 @@
     <EnforceCodeStyleInBuild>false</EnforceCodeStyleInBuild>
     <Product>KKCardsInfo</Product>
     <Company>KKCardsInfo</Company>
-    <Version>1.0.0</Version>
+    <Version>1.1.0</Version>
     <Copyright>MIT License</Copyright>
     <DebugType>embedded</DebugType>
   </PropertyGroup>

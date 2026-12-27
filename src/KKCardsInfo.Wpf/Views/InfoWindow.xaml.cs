@@ -13,7 +13,7 @@ public partial class InfoWindow : Window
     {
         InitializeComponent();
         var version = Assembly.GetExecutingAssembly().GetName().Version;
-        VersionText.Text = version == null ? "Version 1.0.0" : $"Version {version.Major}.{version.Minor}.{version.Build}";
+        VersionText.Text = version == null ? "Version 1.1.0" : $"Version {version.Major}.{version.Minor}.{version.Build}";
     }
 
     private void OpenRepository_Click(object sender, RoutedEventArgs e)
