@@ -123,7 +123,10 @@ public sealed partial class MainViewModel : ObservableObject
     private string _emptyLoadedModsText = "Load a mods folder to see scanned mod archives.";
 
     [ObservableProperty]
-    private string _missingTabHeader = "Missing mods";
+    private string _missingTabHeader = "Total missing mods";
+
+    [ObservableProperty]
+    private string _missingSummaryText = "Load a mods folder to check for missing mods across all cards/scenes.";
 
     [ObservableProperty]
     private string _unusedTabHeader = "Unused mods";
@@ -614,6 +617,14 @@ public sealed partial class MainViewModel : ObservableObject
         if (!CanSelectUnused())
             return;
         var all = UnusedMods.ToList();
+        var message =
+            $"This will select all {all.Count} mod(s) currently listed as unused.\n\n" +
+            "Important: \"Unused\" only reflects the currently loaded cards/scenes and the loaded mods folder. " +
+            "Some mods may still be used by cards you have not loaded, other mod folders, plugins, or unstructured/Possible-reference data.\n\n" +
+            $"Select all {all.Count} unused mod(s)?";
+        if (!_dialogs.ConfirmWithTone("Select all unused mods", message, ConfirmationTone.StrongWarning))
+            return;
+
         UnusedSelectionInfo = $"Selected all {all.Count} unused mod(s).";
         StatusMessage = UnusedSelectionInfo;
         UnusedSelectionRequested?.Invoke(all);
@@ -637,6 +648,15 @@ public sealed partial class MainViewModel : ObservableObject
             .Where(m => !possibleGuids.Contains(m.Guid.Trim()))
             .ToList();
 
+        var confirmMessage = excluded.Count == 0
+            ? $"This will select {selected.Count} unused mod(s), excluding mods listed under Possible references. " +
+              "None of the Possible-reference mods currently appear in Unused mods. " +
+              "Mods used only by unloaded cards, other folders, or plugins may still be selected.\n\nContinue?"
+            : $"This will select {selected.Count} of {UnusedMods.Count} unused mod(s) and exclude {excluded.Count} mod(s) listed under Possible references. " +
+              "Mods used only by unloaded cards, other folders, or plugins may still be selected.\n\nContinue?";
+        if (!_dialogs.ConfirmWithTone("Select unused except Possible references", confirmMessage, ConfirmationTone.Caution))
+            return;
+
         if (excluded.Count == 0)
         {
             var reason = possibleGuids.Count == 0
@@ -657,9 +677,6 @@ public sealed partial class MainViewModel : ObservableObject
             $"Selected {selected.Count} of {UnusedMods.Count} unused mod(s); excluded {excluded.Count} Possible-reference mod(s): {names}.";
         StatusMessage = UnusedSelectionInfo;
         UnusedSelectionRequested?.Invoke(selected);
-        _dialogs.ShowInfo(
-            "Unused mods",
-            $"Selected {selected.Count} of {UnusedMods.Count} unused mod(s).\n\nExcluded {excluded.Count} Possible-reference mod(s):\n{names}");
     }
 
     [RelayCommand(CanExecute = nameof(CanCleanupUnused))]
@@ -670,9 +687,11 @@ public sealed partial class MainViewModel : ObservableObject
 
         var modSet = _modSet;
         var selected = _selectedUnusedMods.ToList();
+        var targetFolder = ModCleanupService.GetUnusedModsDirectory(modSet);
+        var destinationText = string.IsNullOrWhiteSpace(targetFolder) ? "{unknown unusedMods folder}" : targetFolder;
         if (!_dialogs.Confirm(
                 "Move unused mods",
-                $"Move {selected.Count} selected unused mod(s) to the sibling '{ModCleanupService.UnusedFolderName}' folder?\n\n{FormatModSelectionPreview(selected)}"))
+                $"Move {selected.Count} selected unused mod(s) to:\n{destinationText}\n\n{FormatModSelectionPreview(selected)}"))
             return;
 
         var cts = BeginOperation();
@@ -682,7 +701,7 @@ public sealed partial class MainViewModel : ObservableObject
             StatusMessage = "Moving unused mods...";
             IsProgressIndeterminate = true;
             var result = await Task.Run(() => ModCleanupService.MoveToUnusedMods(modSet, selected, ct), CancellationToken.None);
-            await CompleteCleanupAsync(modSet, result, "Moved", ModCleanupService.UnusedFolderName, ct);
+            await CompleteCleanupAsync(modSet, result, "Moved", ModCleanupService.UnusedFolderName, ct, openUnusedFolder: true);
         }
         catch (OperationCanceledException)
         {
@@ -745,7 +764,8 @@ public sealed partial class MainViewModel : ObservableObject
         ModCleanupResult result,
         string verb,
         string destination,
-        CancellationToken ct)
+        CancellationToken ct,
+        bool openUnusedFolder = false)
     {
         var succeeded = result.Items.Where(i => i.Success).ToList();
         var failed = result.Items.Where(i => !i.Success).ToList();
@@ -780,6 +800,19 @@ public sealed partial class MainViewModel : ObservableObject
                 $"{failed.Count} mod file(s) could not be processed.",
                 details,
                 isError: true);
+        }
+
+        if (openUnusedFolder && succeeded.Count > 0 && !string.IsNullOrWhiteSpace(result.UnusedModsFolder))
+        {
+            if (_explorer.OpenFolder(result.UnusedModsFolder!, out var openError))
+            {
+                StatusMessage = text + " Opened unusedMods in Explorer.";
+            }
+            else
+            {
+                AppLog.Error("Could not open unusedMods folder", new IOException(openError ?? "Unknown error"));
+                StatusMessage = text + $" Could not open Explorer: {openError}";
+            }
         }
     }
 
@@ -1093,7 +1126,12 @@ public sealed partial class MainViewModel : ObservableObject
         LoadedModRows = BuildLoadedModRows(_modSet);
         UpdateDiagnostics();
 
-        MissingTabHeader = $"Missing mods ({MissingModRows.Count})";
+        MissingTabHeader = $"Total missing mods ({MissingModRows.Count})";
+        MissingSummaryText = _modSet == null
+            ? "Load a mods folder to check for missing mods across all cards/scenes."
+            : report == null
+                ? "Analysis did not finish. Add/remove a card or reload the mods folder to analyze again."
+                : $"Across all loaded cards/scenes: {MissingModRows.Count} unique missing mod(s), {report.MissingMods.Sum(m => m.TotalOccurrences)} total reference(s).";
         UnusedTabHeader = $"Unused mods ({UnusedMods.Count})";
         PossibleTabHeader = $"Possible references ({PossibleReferenceRows.Count})";
         LoadedTabHeader = $"Loaded mods ({LoadedModRows.Count})";
@@ -1227,7 +1265,9 @@ public sealed partial class MainViewModel : ObservableObject
         }
         else
         {
-            EmptyMissingText = noCards ? "Add cards to check for missing mods." : "No missing mods.";
+            EmptyMissingText = noCards
+                ? "Add cards/scenes to check for missing mods."
+                : "No missing mods across all loaded cards/scenes.";
             EmptyPossibleText = !_settings.Effective.EnableHeuristicScan
                 ? "Raw-GUID heuristic scan is disabled in Settings."
                 : noCards

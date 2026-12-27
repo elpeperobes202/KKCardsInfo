@@ -413,19 +413,37 @@
 
                         <TabItem Header="{Binding MissingTabHeader}">
                             <Grid Margin="4,6,4,4">
-                                <DataGrid ItemsSource="{Binding MissingModRows}">
-                                    <DataGrid.Columns>
-                                        <DataGridTextColumn Header="Mod" Binding="{Binding Name, Mode=OneWay}" ElementStyle="{StaticResource CellText}" Width="1.6*"/>
-                                        <DataGridTextColumn Header="GUID" Binding="{Binding Guid, Mode=OneWay}" ElementStyle="{StaticResource CellText}" Width="1.7*"/>
-                                        <DataGridTextColumn Header="Cards" Binding="{Binding CardCount, Mode=OneWay}" ElementStyle="{StaticResource CellText}" Width="60"/>
-                                        <DataGridTextColumn Header="Uses" Binding="{Binding Occurrences, Mode=OneWay}" ElementStyle="{StaticResource CellText}" Width="60"/>
-                                        <DataGridTextColumn Header="Affected cards" Binding="{Binding AffectedCards, Mode=OneWay}" ElementStyle="{StaticResource CellText}" Width="2.4*"/>
-                                    </DataGrid.Columns>
-                                </DataGrid>
-                                <TextBlock Panel.ZIndex="1"
-                                           Text="{Binding EmptyMissingText}"
-                                           Style="{StaticResource EmptyHintText}"
-                                           Visibility="{Binding HasMissingMods, Converter={StaticResource InverseBoolToVisibility}}"/>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="*"/>
+                                </Grid.RowDefinitions>
+                                <Border Grid.Row="0"
+                                        Background="{StaticResource InfoBannerBrush}"
+                                        BorderBrush="{StaticResource InfoBorderBrush}"
+                                        BorderThickness="1"
+                                        CornerRadius="6"
+                                        Padding="10,7"
+                                        Margin="0,0,0,6">
+                                    <TextBlock Text="{Binding MissingSummaryText}"
+                                               TextWrapping="Wrap"
+                                               FontSize="12"
+                                               Foreground="#BBD7FF"/>
+                                </Border>
+                                <Grid Grid.Row="1">
+                                    <DataGrid ItemsSource="{Binding MissingModRows}">
+                                        <DataGrid.Columns>
+                                            <DataGridTextColumn Header="Mod" Binding="{Binding Name, Mode=OneWay}" ElementStyle="{StaticResource CellText}" Width="1.5*"/>
+                                            <DataGridTextColumn Header="GUID" Binding="{Binding Guid, Mode=OneWay}" ElementStyle="{StaticResource CellText}" Width="1.7*"/>
+                                            <DataGridTextColumn Header="Cards using it" Binding="{Binding CardCount, Mode=OneWay}" ElementStyle="{StaticResource CellText}" Width="95"/>
+                                            <DataGridTextColumn Header="Total uses" Binding="{Binding Occurrences, Mode=OneWay}" ElementStyle="{StaticResource CellText}" Width="80"/>
+                                            <DataGridTextColumn Header="Affected cards/scenes" Binding="{Binding AffectedCards, Mode=OneWay}" ElementStyle="{StaticResource CellText}" Width="2.4*"/>
+                                        </DataGrid.Columns>
+                                    </DataGrid>
+                                    <TextBlock Panel.ZIndex="1"
+                                               Text="{Binding EmptyMissingText}"
+                                               Style="{StaticResource EmptyHintText}"
+                                               Visibility="{Binding HasMissingMods, Converter={StaticResource InverseBoolToVisibility}}"/>
+                                </Grid>
                             </Grid>
                         </TabItem>
 
@@ -451,10 +469,12 @@
                                             <Button Content="Select all unused"
                                                     Style="{StaticResource SecondaryButton}"
                                                     Command="{Binding SelectAllUnusedCommand}"
+                                                    ToolTip="Selects all unused mods; asks for confirmation because some may still be used by unloaded cards or plugins"
                                                     Margin="0,0,6,6"/>
                                             <Button Content="Select unused except Possible refs"
                                                     Style="{StaticResource SecondaryButton}"
                                                     Command="{Binding SelectUnusedExceptPossibleReferencesCommand}"
+                                                    ToolTip="Selects unused mods except those listed under Possible references; asks for confirmation"
                                                     Margin="0,0,6,6"/>
                                             <Button Content="Move to unusedMods"
                                                     Style="{StaticResource SecondaryButton}"

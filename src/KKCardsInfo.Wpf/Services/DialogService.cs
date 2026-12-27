@@ -13,11 +13,19 @@ public enum ModFolderLoadAction
     Cancel
 }
 
+public enum ConfirmationTone
+{
+    Normal,
+    Caution,
+    StrongWarning
+}
+
 public interface IDialogService
 {
     string[]? PickCardFiles();
     string? PickFolder(string title);
     bool Confirm(string title, string message);
+    bool ConfirmWithTone(string title, string message, ConfirmationTone tone);
     void ShowInfo(string title, string message);
     ModFolderLoadAction AskModFolderAction(string newFolder);
     void ShowLongText(string title, string heading, string message, bool isError = false);
@@ -67,6 +75,17 @@ public sealed class WpfDialogService : IDialogService
 
     public bool Confirm(string title, string message) =>
         MessageBox.Show(message, title, MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes;
+
+    public bool ConfirmWithTone(string title, string message, ConfirmationTone tone)
+    {
+        var icon = tone switch
+        {
+            ConfirmationTone.StrongWarning => MessageBoxImage.Warning,
+            ConfirmationTone.Caution => MessageBoxImage.Question,
+            _ => MessageBoxImage.Question
+        };
+        return MessageBox.Show(message, title, MessageBoxButton.YesNo, icon) == MessageBoxResult.Yes;
+    }
 
     public void ShowInfo(string title, string message) =>
         MessageBox.Show(message, title, MessageBoxButton.OK, MessageBoxImage.Information);

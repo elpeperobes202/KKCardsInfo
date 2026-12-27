@@ -6,6 +6,7 @@ namespace KKCardsInfo.Wpf.Services;
 public interface IExplorerService
 {
     bool RevealFile(string path, out string? error);
+    bool OpenFolder(string folderPath, out string? error);
 }
 
 public sealed class WindowsExplorerService : IExplorerService
@@ -38,6 +39,31 @@ public sealed class WindowsExplorerService : IExplorerService
         catch (Exception ex) when (ex is not OutOfMemoryException and not OperationCanceledException)
         {
             AppLog.Error("Could not open File Explorer", ex);
+            error = ex.Message;
+            return false;
+        }
+    }
+
+    public bool OpenFolder(string folderPath, out string? error)
+    {
+        error = null;
+        if (string.IsNullOrWhiteSpace(folderPath) || !Directory.Exists(folderPath))
+        {
+            error = $"Folder not found:\n{folderPath}";
+            return false;
+        }
+
+        try
+        {
+            Process.Start(new ProcessStartInfo("explorer.exe", $"\"{folderPath}\"")
+            {
+                UseShellExecute = true
+            });
+            return true;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException and not OperationCanceledException)
+        {
+            AppLog.Error("Could not open File Explorer folder", ex);
             error = ex.Message;
             return false;
         }

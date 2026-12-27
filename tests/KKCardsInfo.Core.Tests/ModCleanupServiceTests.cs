@@ -64,30 +64,34 @@ public class ModCleanupServiceTests
     }
 
     [Fact]
-    public void MoveToUnusedMods_places_each_root_in_its_own_sibling_folder()
+    public void MoveToUnusedMods_uses_one_unusedMods_folder_and_root_subfolders()
     {
         var baseDir = Synthetic.CreateTempFolder();
         try
         {
             var rootA = Path.Combine(baseDir, "game", "mods");
-            var rootB = Path.Combine(baseDir, "other", "mods");
+            var rootB = Path.Combine(baseDir, "other", "mods2");
             var fileA = Path.Combine(rootA, "a.zipmod");
-            var fileB = Path.Combine(rootB, "b.zipmod");
-            Directory.CreateDirectory(rootA);
-            Directory.CreateDirectory(rootB);
+            var fileB = Path.Combine(rootB, "nested", "b.zipmod");
+            Directory.CreateDirectory(Path.GetDirectoryName(fileA)!);
+            Directory.CreateDirectory(Path.GetDirectoryName(fileB)!);
             File.WriteAllText(fileA, "a");
             File.WriteAllText(fileB, "b");
             var set = new ModSet
             {
                 Roots = new[] { rootA, rootB },
-                Mods = new[] { Mod(fileA, "a.zipmod"), Mod(fileB, "b.zipmod") }
+                Mods = new[] { Mod(fileA, "a.zipmod"), Mod(fileB, "nested/b.zipmod") }
             };
 
+            var expectedUnused = Path.Combine(baseDir, "game", "unusedMods");
             var result = ModCleanupService.MoveToUnusedMods(set, set.Mods);
 
             Assert.Equal(2, result.Succeeded);
-            Assert.True(File.Exists(Path.Combine(baseDir, "game", "unusedMods", "a.zipmod")));
-            Assert.True(File.Exists(Path.Combine(baseDir, "other", "unusedMods", "b.zipmod")));
+            Assert.Equal(expectedUnused, result.UnusedModsFolder);
+            Assert.All(result.Items, item => Assert.Equal(expectedUnused, item.TargetFolder));
+            Assert.True(File.Exists(Path.Combine(expectedUnused, "a.zipmod")));
+            Assert.True(File.Exists(Path.Combine(expectedUnused, "mods2", "nested", "b.zipmod")));
+            Assert.False(Directory.Exists(Path.Combine(baseDir, "other", "unusedMods")));
         }
         finally
         {

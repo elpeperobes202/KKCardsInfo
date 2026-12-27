@@ -10,12 +10,14 @@ public sealed class ModCleanupItemResult
     public required ModInfo Mod { get; init; }
     public bool Success { get; init; }
     public string? TargetPath { get; init; }
+    public string? TargetFolder { get; init; }
     public string? Error { get; init; }
 }
 
 public sealed class ModCleanupResult
 {
     public IReadOnlyList<ModCleanupItemResult> Items { get; init; } = Array.Empty<ModCleanupItemResult>();
+    public string? UnusedModsFolder { get; init; }
     public bool Cancelled { get; init; }
 
     public int Succeeded => Items.Count(i => i.Success);
@@ -26,6 +28,23 @@ public static class ModCleanupService
 {
     public const string UnusedFolderName = "unusedMods";
 
+    public static string? GetUnusedModsDirectory(ModSet modSet)
+    {
+        if (modSet.Roots.Count == 0)
+            return null;
+
+        try
+        {
+            var firstRoot = NormalizeDirectory(modSet.Roots[0]);
+            var parent = Path.GetDirectoryName(firstRoot);
+            return string.IsNullOrEmpty(parent) ? null : Path.Combine(parent, UnusedFolderName);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return null;
+        }
+    }
+
     public static ModCleanupResult MoveToUnusedMods(
         ModSet modSet,
         IEnumerable<ModInfo> mods,
@@ -33,6 +52,8 @@ public static class ModCleanupService
     {
         var items = new List<ModCleanupItemResult>();
         var cancelled = false;
+        var unusedRoot = GetUnusedModsDirectory(modSet);
+        var rootSubfolders = BuildRootSubfolderMap(modSet);
 
         foreach (var requested in mods)
         {
@@ -49,6 +70,12 @@ public static class ModCleanupService
                 continue;
             }
 
+            if (unusedRoot == null)
+            {
+                items.Add(Failure(mod, "Could not determine the unusedMods destination folder."));
+                continue;
+            }
+
             var root = FindRoot(modSet, mod.FilePath);
             if (root == null)
             {
@@ -60,14 +87,6 @@ public static class ModCleanupService
             try
             {
                 var rootPath = NormalizeDirectory(root);
-                var parent = Path.GetDirectoryName(rootPath);
-                if (string.IsNullOrEmpty(parent))
-                {
-                    items.Add(Failure(mod, "The mods folder has no parent directory for unusedMods."));
-                    continue;
-                }
-
-                var quarantineRoot = Path.Combine(parent, UnusedFolderName);
                 var relative = Path.GetRelativePath(rootPath, mod.FilePath);
                 if (Path.IsPathRooted(relative) ||
                     relative == ".." ||
@@ -78,7 +97,10 @@ public static class ModCleanupService
                     continue;
                 }
 
-                targetPath = GetUniquePath(Path.Combine(quarantineRoot, relative));
+                var relativeTarget = rootSubfolders.TryGetValue(rootPath, out var subfolder) && !string.IsNullOrEmpty(subfolder)
+                    ? Path.Combine(subfolder, relative)
+                    : relative;
+                targetPath = GetUniquePath(Path.Combine(unusedRoot, relativeTarget));
             }
             catch (Exception ex) when (ex is not OutOfMemoryException and not OperationCanceledException)
             {
@@ -98,8 +120,14 @@ public static class ModCleanupService
                 if (!string.IsNullOrEmpty(targetDirectory))
                     Directory.CreateDirectory(targetDirectory);
 
-                File.Move(mod.FilePath, targetPath);
-                items.Add(new ModCleanupItemResult { Mod = mod, Success = true, TargetPath = targetPath });
+                MoveFileAcrossVolumes(mod.FilePath, targetPath);
+                items.Add(new ModCleanupItemResult
+                {
+                    Mod = mod,
+                    Success = true,
+                    TargetPath = targetPath,
+                    TargetFolder = unusedRoot
+                });
             }
             catch (Exception ex) when (ex is not OutOfMemoryException and not OperationCanceledException)
             {
@@ -107,7 +135,12 @@ public static class ModCleanupService
             }
         }
 
-        return new ModCleanupResult { Items = items, Cancelled = cancelled };
+        return new ModCleanupResult
+        {
+            Items = items,
+            UnusedModsFolder = unusedRoot,
+            Cancelled = cancelled
+        };
     }
 
     public static ModCleanupResult DeleteMods(
@@ -206,6 +239,86 @@ public static class ModCleanupService
         }
 
         return best;
+    }
+
+    private static Dictionary<string, string> BuildRootSubfolderMap(ModSet modSet)
+    {
+        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var normalizedRoots = new List<string>();
+        foreach (var root in modSet.Roots)
+        {
+            try
+            {
+                var normalized = NormalizeDirectory(root);
+                if (!normalizedRoots.Contains(normalized, StringComparer.OrdinalIgnoreCase))
+                    normalizedRoots.Add(normalized);
+            }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+            {
+            }
+        }
+
+        if (normalizedRoots.Count == 0)
+            return map;
+
+        map[normalizedRoots[0]] = string.Empty;
+        var usedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        for (var i = 1; i < normalizedRoots.Count; i++)
+        {
+            var root = normalizedRoots[i];
+            var baseName = Path.GetFileName(root);
+            if (string.IsNullOrWhiteSpace(baseName))
+                baseName = $"root{i}";
+            baseName = SanitizeFolderName(baseName);
+            var candidate = baseName;
+            var suffix = 2;
+            while (!usedNames.Add(candidate))
+            {
+                candidate = $"{baseName} ({suffix})";
+                suffix++;
+            }
+            map[root] = candidate;
+        }
+
+        return map;
+    }
+
+    private static string SanitizeFolderName(string name)
+    {
+        var invalid = Path.GetInvalidFileNameChars();
+        var builder = new System.Text.StringBuilder(name.Length);
+        foreach (var ch in name)
+            builder.Append(invalid.Contains(ch) ? '_' : ch);
+        var result = builder.ToString().Trim();
+        return string.IsNullOrEmpty(result) ? "root" : result;
+    }
+
+    private static void MoveFileAcrossVolumes(string sourcePath, string targetPath)
+    {
+        var sourceRoot = Path.GetPathRoot(Path.GetFullPath(sourcePath));
+        var targetRoot = Path.GetPathRoot(Path.GetFullPath(targetPath));
+        if (string.Equals(sourceRoot, targetRoot, StringComparison.OrdinalIgnoreCase))
+        {
+            File.Move(sourcePath, targetPath);
+            return;
+        }
+
+        File.Copy(sourcePath, targetPath, overwrite: false);
+        try
+        {
+            File.Delete(sourcePath);
+        }
+        catch
+        {
+            try
+            {
+                File.Delete(targetPath);
+            }
+            catch
+            {
+            }
+            throw;
+        }
     }
 
     private static string NormalizeDirectory(string path) =>
